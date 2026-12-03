@@ -168,7 +168,7 @@ export const ZAP_POINTS_SEASON_01 = {
       code: "05",
       name: "GENESIS APEX",
       minPoints: 100_000,
-      perk: "Top-bracket Season 01 Genesis allocation",
+      perk: "Top of the Season 01 leaderboard",
     },
   ] as PointsTierSpec[],
 };

@@ -28,7 +28,7 @@ export const POINTS_SEASON = {
       code: "01",
       name: "SCOUT",
       minPoints: 0,
-      perk: "Base Season 01 eligibility",
+      perk: "Season 01 wallet tracked automatically",
     },
     {
       code: "02",
@@ -52,7 +52,7 @@ export const POINTS_SEASON = {
       code: "05",
       name: "GENESIS APEX",
       minPoints: 100_000,
-      perk: "Top-tier Season 01 Genesis allocation",
+      perk: "Top of the Season 01 leaderboard",
     },
   ] as PointsTier[],
 };

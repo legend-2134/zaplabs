@@ -28,7 +28,7 @@ async function fetchWalletPoints(address: string): Promise<WalletPointsPayload> 
     feePoints: 0,
     bonusPoints: 0,
     eventCount: 0,
-    tier: { code: "01", name: "SCOUT", perk: "Base Season 01 eligibility" },
+    tier: { code: "01", name: "SCOUT", perk: "Season 01 wallet tracked automatically" },
   };
   try {
     const res = await fetch(POINTS_SNAPSHOT_URL, {
