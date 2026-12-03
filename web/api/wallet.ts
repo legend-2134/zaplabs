@@ -274,6 +274,8 @@ async function fetchPoolEnrichment(lbPair: string, tokenMint: string): Promise<P
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   res.setHeader("Access-Control-Allow-Origin", "*");
+  // Cache per address at the edge so repeat lookups don't each run getProgramAccounts on our RPC key
+  res.setHeader("Cache-Control", "public, s-maxage=30, stale-while-revalidate=120");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
   res.setHeader("Content-Type", "application/json; charset=utf-8");
 

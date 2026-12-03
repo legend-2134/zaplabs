@@ -17,6 +17,7 @@ export type PositionStatus =
   | "CLOSED"
   | "AUTO_CASHED_OUT"
   | "GRADUATION_EXITED"
+  | "CLOSED_EXTERNALLY"
   | "FAILED";
 
 export type PayoutType =
@@ -104,6 +105,7 @@ export interface PositionRecord {
   open_tx_signature: string | null;
   status: PositionStatus;
   last_points_accrued_at: number;
+  last_fee_harvest_at: number;
   created_at: number;
   updated_at: number;
   closed_at: number | null;
@@ -288,6 +290,11 @@ export class ZapDatabase {
     }
     if (!cols.some((c) => c.name === "vault_pda")) {
       this.db.exec("ALTER TABLE positions ADD COLUMN vault_pda TEXT;");
+    }
+    if (!cols.some((c) => c.name === "last_fee_harvest_at")) {
+      this.db.exec(
+        "ALTER TABLE positions ADD COLUMN last_fee_harvest_at INTEGER NOT NULL DEFAULT 0;"
+      );
     }
   }
 
@@ -568,6 +575,22 @@ export class ZapDatabase {
     this.db
       .prepare("UPDATE positions SET last_points_accrued_at = ? WHERE id = ?")
       .run(timestampMs, positionId);
+  }
+
+  public updateLastFeeHarvestAt(positionId: number, timestampMs: number): void {
+    this.db
+      .prepare("UPDATE positions SET last_fee_harvest_at = ? WHERE id = ?")
+      .run(timestampMs, positionId);
+  }
+
+  /** Total SOL basis already counted for FEE_HARVEST points on one position. */
+  public getFeeHarvestPointsBasis(positionId: number): number {
+    const row = this.db
+      .prepare(
+        "SELECT COALESCE(SUM(sol_basis), 0) AS basis FROM points_events WHERE position_id = ? AND event_type = 'FEE_HARVEST'"
+      )
+      .get(positionId) as { basis: number } | null;
+    return Number(row?.basis ?? 0);
   }
 
   public updateBoomerangRawAmount(positionId: number, newBoomerangRaw: string): void {

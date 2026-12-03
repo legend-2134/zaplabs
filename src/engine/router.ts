@@ -1,4 +1,4 @@
-import type { Connection } from "@solana/web3.js";
+import { PublicKey, type Connection } from "@solana/web3.js";
 import {
   SOL_ESCAPE_MAX_LAMPORTS,
   SOL_ESCAPE_MIN_LAMPORTS,
@@ -6,7 +6,7 @@ import {
   type AppConfig,
 } from "../config";
 import type { SignatureSource, ZapDatabase } from "../db/schema";
-import { executeEntry, type EntryResult } from "./entry";
+import { executeEntry, transferUnderlyingTokens, type EntryResult } from "./entry";
 import {
   executeBookmarkFeeHarvest,
   executeBookmarkFullExit,
@@ -264,6 +264,19 @@ async function routeIncomingTransferSerialized(
     const boomerangRaw = BigInt(openPosition.boomerang_raw_amount || "0");
     const classification = classifyBookmarkTransfer(event.rawAmount, boomerangRaw);
 
+    // Anti-spam (finding #6): a fee-harvest trigger must be a meaningful slice of the bookmark
+    // (the app's "50%" button). Tiny sends would otherwise make us pay for claim + settle + bounce.
+    if (
+      classification === "FEE_HARVEST" &&
+      event.rawAmount * 10_000n < boomerangRaw * BigInt(config.feeHarvestMinBookmarkBps)
+    ) {
+      const reason = `Ignored dust bookmark send (${event.rawAmount.toString()} raw < ${
+        config.feeHarvestMinBookmarkBps / 100
+      }% of boomerang ${boomerangRaw.toString()})`;
+      db.updateSignatureStatus(event.signature, "IGNORED", "IGNORED", reason);
+      return { route: "IGNORED", reason };
+    }
+
     // Sending bookmark tokens (50% or Max) to dedicated @claimlp ALWAYS harvests fees + bounces back!
     if (
       receivingWallet.isClaimOnly &&
@@ -284,7 +297,22 @@ async function routeIncomingTransferSerialized(
     }
 
     if (classification === "AMBIGUOUS") {
-      const reason = `Ignored ambiguous token transfer (${event.rawAmount.toString()} raw vs boomerang ${boomerangRaw.toString()} raw)`;
+      // Return the tokens instead of silently keeping them (finding #8)
+      let reason = `Ambiguous token transfer (${event.rawAmount.toString()} raw vs boomerang ${boomerangRaw.toString()} raw)`;
+      try {
+        const sig = await transferUnderlyingTokens(ctx.connection, config, {
+          senderKeypair: receivingWallet.keypair,
+          recipientWallet: new PublicKey(event.senderWallet),
+          tokenMint: new PublicKey(event.mint),
+          tokenProgramId: new PublicKey(event.tokenProgramId),
+          rawAmount: event.rawAmount,
+          decimals: event.decimals,
+          label: "AMBIGUOUS_RETURN",
+        });
+        reason += ` — returned to sender (${sig})`;
+      } catch (err) {
+        reason += ` — return failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
       db.updateSignatureStatus(event.signature, "IGNORED", "IGNORED", reason);
       return { route: "IGNORED", reason };
     }

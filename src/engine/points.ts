@@ -208,7 +208,13 @@ export function awardEntryPoints(
 export function accruePositionTimePoints(
   db: ZapDatabase,
   position: PositionRecord,
-  options?: { nowMs?: number; isFinalSettlement?: boolean; txSignature?: string | null }
+  options?: {
+    nowMs?: number;
+    isFinalSettlement?: boolean;
+    txSignature?: string | null;
+    /** Current on-chain SOL value; points accrue on min(entry value, this). */
+    currentSolValue?: number;
+  }
 ): number {
   const nowMs = options?.nowMs ?? Date.now();
   const baselineMs = position.last_points_accrued_at || position.created_at;
@@ -221,8 +227,12 @@ export function accruePositionTimePoints(
     return 0;
   }
 
+  const solBasis =
+    options?.currentSolValue !== undefined
+      ? Math.max(0, Math.min(position.entry_sol_value, options.currentSolValue))
+      : position.entry_sol_value;
   const calc = calculateTimeInRangePoints({
-    entrySolValue: position.entry_sol_value,
+    entrySolValue: solBasis,
     strategy: position.strategy,
     elapsedMs,
   });
@@ -244,7 +254,7 @@ export function accruePositionTimePoints(
     base_points: calc.basePoints,
     multiplier: calc.multiplier,
     total_points: calc.totalPoints,
-    sol_basis: position.entry_sol_value,
+    sol_basis: solBasis,
     strategy: position.strategy,
     tx_signature: options?.txSignature ?? null,
     notes: `${hours.toFixed(2)}h active LP in ${position.strategy} ($${position.token_symbol})`,
@@ -257,6 +267,25 @@ export function accruePositionTimePoints(
   return 0;
 }
 
+/**
+ * Caps the fee SOL that may earn points on one position: `dailyCapBps` of entry SOL value per
+ * day open (min one day), minus what was already counted. Stops wash-traded-fee point farming.
+ */
+export function capFeePointsBasisLamports(
+  db: ZapDatabase,
+  position: PositionRecord,
+  grossFeesLamports: bigint,
+  dailyCapBps: number,
+  nowMs = Date.now()
+): bigint {
+  if (grossFeesLamports <= 0n) return 0n;
+  const days = Math.max(1, (nowMs - position.created_at) / (24 * 60 * 60 * 1000));
+  const capSol = (position.entry_sol_value * dailyCapBps * days) / 10_000;
+  const remainingSol = Math.max(0, capSol - db.getFeeHarvestPointsBasis(position.id));
+  const remainingLamports = BigInt(Math.floor(remainingSol * LAMPORTS_PER_SOL));
+  return grossFeesLamports < remainingLamports ? grossFeesLamports : remainingLamports;
+}
+
 export function awardFeeHarvestPoints(
   db: ZapDatabase,
   params: {
@@ -264,16 +293,22 @@ export function awardFeeHarvestPoints(
     grossFeesLamports: bigint;
     triggerSignature?: string | null;
     payoutSignature?: string | null;
+    /** When set, applies capFeePointsBasisLamports with this daily cap (bps of entry value). */
+    dailyCapBps?: number;
   }
 ): number {
+  const basisLamports =
+    params.dailyCapBps !== undefined
+      ? capFeePointsBasisLamports(db, params.position, params.grossFeesLamports, params.dailyCapBps)
+      : params.grossFeesLamports;
   const calc = calculateFeeHarvestPoints({
-    grossFeesLamports: params.grossFeesLamports,
+    grossFeesLamports: basisLamports,
     strategy: params.position.strategy,
   });
   if (calc.totalPoints <= 0) return 0;
 
   const sigKey = params.triggerSignature ?? params.payoutSignature ?? `${Date.now()}`;
-  const feeSol = Number(params.grossFeesLamports) / LAMPORTS_PER_SOL;
+  const feeSol = Number(basisLamports) / LAMPORTS_PER_SOL;
   const inserted = db.insertPointsEvent({
     idempotency_key: `fee_harvest:${sigKey}:${params.position.id}`,
     wallet: params.position.owner_wallet,

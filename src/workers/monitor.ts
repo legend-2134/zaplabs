@@ -3,7 +3,7 @@ import type { PositionRecord } from "../db/schema";
 import { executeAutomatedExit, type ExitContext } from "../engine/exit";
 import { accruePositionTimePoints } from "../engine/points";
 import { schedulePointsSnapshotSync } from "../engine/pointsSync";
-import { isPositionFilledToSol, loadDlmmPool } from "../services/meteora";
+import { getPositionOnChainValue, isPositionFilledToSol, loadDlmmPool } from "../services/meteora";
 import { checkGraduationGuard } from "../services/pumpCurve";
 
 export interface MonitorTickSummary {
@@ -26,6 +26,9 @@ export class PositionMonitorWorker {
   private timer: ReturnType<typeof setInterval> | null = null;
   private tickRunning = false;
   private activePositionLocks = new Set<string>();
+  /** Consecutive ticks a position was seen missing/empty on-chain (guards against RPC lag). */
+  private onChainMisses = new Map<string, number>();
+  private static readonly MISSES_BEFORE_CLOSE = 3;
 
   constructor(private readonly ctx: ExitContext) {}
 
@@ -101,6 +104,35 @@ export class PositionMonitorWorker {
   ): Promise<"HOLD" | "AUTO_CASHED_OUT" | "GRADUATION_EXITED"> {
     const { connection, config } = this.ctx;
 
+    // 0. Verify the position still holds liquidity on-chain. Vault owners can close or drain their
+    //    position directly through the vault program; stop tracking/awarding points when they do
+    //    (red-team 2026-12-03 finding #5).
+    let currentSolValue: number | undefined;
+    if (!config.dryRun) {
+      const onChain = await getPositionOnChainValue(
+        connection,
+        position.pool_address,
+        position.position_pubkey
+      );
+      if (!onChain.exists || onChain.valueLamports === 0n) {
+        const misses = (this.onChainMisses.get(position.position_pubkey) ?? 0) + 1;
+        this.onChainMisses.set(position.position_pubkey, misses);
+        if (misses < PositionMonitorWorker.MISSES_BEFORE_CLOSE) {
+          return "HOLD"; // no points this tick; confirm on later ticks before closing
+        }
+        this.onChainMisses.delete(position.position_pubkey);
+        console.warn(
+          `[monitor] Position ${position.position_pubkey} ${
+            onChain.exists ? "has no liquidity" : "no longer exists"
+          } on-chain — marking CLOSED_EXTERNALLY`
+        );
+        this.ctx.db.markPositionClosed(position.receipt_mint, "CLOSED_EXTERNALLY");
+        return "HOLD";
+      }
+      this.onChainMisses.delete(position.position_pubkey);
+      currentSolValue = Number(onChain.valueLamports) / 1_000_000_000;
+    }
+
     // 1. Check Upper-Bin Auto-Take-Profit (Range Fill -> 100% WSOL + fees)
     let activeBinId = poolActiveBinCache.get(position.pool_address);
     if (activeBinId === undefined && !config.dryRun) {
@@ -151,7 +183,7 @@ export class PositionMonitorWorker {
     }
 
     // 3. Accrue periodic Time-In-Range Zap Points for active LP positions
-    const accrued = accruePositionTimePoints(this.ctx.db, position);
+    const accrued = accruePositionTimePoints(this.ctx.db, position, { currentSolValue });
     if (accrued > 0) {
       schedulePointsSnapshotSync(this.ctx.db, this.ctx.config);
     }

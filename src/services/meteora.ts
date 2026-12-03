@@ -559,6 +559,77 @@ export async function loadDlmmPool(
 }
 
 /**
+ * Thrown when a vault was (or may have been) funded and the open did not complete.
+ * Any funds in the vault were swept straight to the owner (`rescued`) or remain in the
+ * owner-controlled vault. Callers MUST NOT retry the open or refund the working tokens / SOL leg
+ * again, otherwise the keeper float would pay out twice (red-team 2026-12-03, finding #3).
+ */
+export class VaultFundsReleasedError extends Error {
+  constructor(
+    message: string,
+    public readonly vaultPda: string,
+    public readonly rescued: boolean
+  ) {
+    super(message);
+    this.name = "VaultFundsReleasedError";
+  }
+}
+
+/**
+ * Lamports per 1 raw token unit implied by the pool's active bin.
+ * DLMM bin price is Y-per-X in raw units: TOKEN/WSOL => lamports per raw token;
+ * inverted WSOL/TOKEN => raw tokens per lamport.
+ */
+export function poolLamportsPerRawToken(activeBinPrice: string | number, isTokenX: boolean): number {
+  const p = Number(activeBinPrice);
+  if (!Number.isFinite(p) || p <= 0) return NaN;
+  return isTokenX ? p : 1 / p;
+}
+
+export function priceDeviationBps(poolPrice: number, marketPrice: number): number {
+  if (!(poolPrice > 0) || !(marketPrice > 0)) return Number.POSITIVE_INFINITY;
+  return Math.abs(poolPrice - marketPrice) / marketPrice * 10_000;
+}
+
+/**
+ * Refuses to LP into a pool whose active price is far from the Jupiter market price
+ * (attacker-created or manipulated pools; red-team 2026-12-03, finding #4).
+ */
+export function assertPoolPriceSane(params: {
+  poolAddress: string;
+  activeBinPrice: string | number;
+  isTokenX: boolean;
+  marketLamportsPerRaw: number;
+  maxDeviationBps: number;
+}): void {
+  const poolPrice = poolLamportsPerRawToken(params.activeBinPrice, params.isTokenX);
+  const dev = priceDeviationBps(poolPrice, params.marketLamportsPerRaw);
+  if (!(dev <= params.maxDeviationBps)) {
+    throw new Error(
+      `Pool ${params.poolAddress} price ${poolPrice} lamports/raw deviates ${
+        Number.isFinite(dev) ? dev.toFixed(0) : "inf"
+      } bps from market ${params.marketLamportsPerRaw} (max ${params.maxDeviationBps} bps) — refusing to LP`
+    );
+  }
+}
+
+export async function checkPoolPriceAgainstMarket(
+  connection: Connection,
+  params: { poolAddress: string; marketLamportsPerRaw: number; maxDeviationBps: number }
+): Promise<void> {
+  const dlmmPool = await loadDlmmPool(connection, params.poolAddress);
+  const activeBin = await dlmmPool.getActiveBin();
+  const isTokenX = !dlmmPool.tokenX.publicKey.equals(WSOL_MINT);
+  assertPoolPriceSane({
+    poolAddress: params.poolAddress,
+    activeBinPrice: activeBin.price,
+    isTokenX,
+    marketLamportsPerRaw: params.marketLamportsPerRaw,
+    maxDeviationBps: params.maxDeviationBps,
+  });
+}
+
+/**
  * Opens an isolated Meteora DLMM PositionV2 (`positionKeypair`) and deposits
  * token + WSOL liquidity using `initializePositionAndAddLiquidityByStrategy`.
  */
@@ -575,6 +646,8 @@ export async function openMeteoraPosition(
     tokenMint?: PublicKey;
     tokenDecimals?: number;
     tokenProgramId?: PublicKey;
+    /** Jupiter market price (lamports per raw token). When set, the pool price must be within config.poolPriceMaxDeviationBps. */
+    marketLamportsPerRaw?: number;
   }
 ): Promise<OpenPositionResult> {
   const positionKeypair = Keypair.generate();
@@ -620,6 +693,16 @@ export async function openMeteoraPosition(
   const activeBin = await dlmmPool.getActiveBin();
   const binStep = dlmmPool.lbPair.binStep;
   const isTokenX = !dlmmPool.tokenX.publicKey.equals(WSOL_MINT);
+
+  if (params.marketLamportsPerRaw !== undefined) {
+    assertPoolPriceSane({
+      poolAddress: params.poolAddress,
+      activeBinPrice: activeBin.price,
+      isTokenX,
+      marketLamportsPerRaw: params.marketLamportsPerRaw,
+      maxDeviationBps: config.poolPriceMaxDeviationBps,
+    });
+  }
 
   const range = computeStrategyBinRange({
     strategy: params.strategy,
@@ -722,12 +805,114 @@ export async function openMeteoraPosition(
       );
     }
     prependComputeBudget(prepTx, config);
-    const prepSig = await sendAndConfirmTransaction(
-      connection,
-      prepTx,
-      [params.strategy.keypair],
-      { commitment: "confirmed", maxRetries: 3 }
-    );
+    const ownerWallet = params.ownerWallet;
+    const tokenMint = params.tokenMint;
+    const tokenProgramId = params.tokenProgramId;
+    // Sweeps whatever is ACTUALLY in the vault straight to the owner (never more), then reports.
+    const rescueVault = async (reason: string): Promise<boolean> => {
+      try {
+        const ownerTokenAta = getAssociatedTokenAddressSync(
+          tokenMint,
+          ownerWallet,
+          true,
+          tokenProgramId
+        );
+        const vaultWsolAta = getAssociatedTokenAddressSync(
+          WSOL_MINT,
+          vaultPda,
+          true,
+          TOKEN_PROGRAM_ID
+        );
+        const rescueTx = new Transaction();
+        if (params.tokenAmountRaw > 0n) {
+          rescueTx.add(
+            createAssociatedTokenAccountIdempotentInstruction(
+              params.strategy.publicKey,
+              ownerTokenAta,
+              ownerWallet,
+              tokenMint,
+              tokenProgramId
+            )
+          );
+          rescueTx.add(
+            buildSweepTokenToOwnerIx({
+              programId: vaultProgramId,
+              caller: params.strategy.publicKey,
+              owner: ownerWallet,
+              position: positionKeypair.publicKey,
+              vaultAta: vaultTokenAta,
+              ownerAta: ownerTokenAta,
+              tokenMint: tokenMint,
+              tokenProgramId: tokenProgramId,
+              amountRaw: 0n,
+              decimals: params.tokenDecimals ?? 6,
+            })
+          );
+        }
+        rescueTx.add(
+          buildCloseVaultTokenAccountIx({
+            programId: vaultProgramId,
+            caller: params.strategy.publicKey,
+            owner: ownerWallet,
+            position: positionKeypair.publicKey,
+            vaultAta: vaultTokenAta,
+            lamportDest: ownerWallet,
+            tokenProgramId: tokenProgramId,
+          })
+        );
+        if (await connection.getAccountInfo(vaultWsolAta, "confirmed")) {
+          rescueTx.add(
+            buildCloseVaultTokenAccountIx({
+              programId: vaultProgramId,
+              caller: params.strategy.publicKey,
+              owner: ownerWallet,
+              position: positionKeypair.publicKey,
+              vaultAta: vaultWsolAta,
+              lamportDest: ownerWallet,
+              tokenProgramId: TOKEN_PROGRAM_ID,
+            })
+          );
+        }
+        prependComputeBudget(rescueTx, config);
+        const rescueSig = await sendAndConfirmTransaction(
+          connection,
+          rescueTx,
+          [params.strategy.keypair],
+          { commitment: "confirmed", maxRetries: 2 }
+        );
+        console.warn(`[vault] ${reason} — rescued vault funds straight to ownerWallet (${rescueSig})`);
+        return true;
+      } catch (rescueErr) {
+        console.error(
+          `[vault] CRITICAL rescue sweep failed for vault ${vaultPda.toBase58()} (owner can withdraw directly):`,
+          rescueErr instanceof Error ? rescueErr.message : String(rescueErr)
+        );
+        return false;
+      }
+    };
+
+    let prepSig: string;
+    try {
+      prepSig = await sendAndConfirmTransaction(
+        connection,
+        prepTx,
+        [params.strategy.keypair],
+        { commitment: "confirmed", maxRetries: 3 }
+      );
+    } catch (prepErr) {
+      // Tx 1 may have landed despite the error (e.g. confirmation timeout). If the vault exists it was funded:
+      // never let the caller retry (that would fund a second vault from the keeper float).
+      const vaultInfo = await connection.getAccountInfo(vaultPda, "confirmed").catch(() => null);
+      if (vaultInfo) {
+        const rescued = await rescueVault("Tx 1 reported failure but vault exists");
+        throw new VaultFundsReleasedError(
+          `Vault funding tx outcome uncertain: ${prepErr instanceof Error ? prepErr.message : String(prepErr)}`,
+          vaultPda.toBase58(),
+          rescued
+        );
+      }
+      throw prepErr;
+    }
     console.log(`[vault] Initialized & funded vault PDA ${vaultPda.toBase58()} | tx: ${prepSig}`);
 
     // Tx 2: Vault-PDA-signed Meteora initialize_position + add_liquidity_by_strategy2 + WSOL close
@@ -745,85 +930,29 @@ export async function openMeteoraPosition(
         { commitment: "confirmed", maxRetries: 3 }
       );
     } catch (openErr) {
-      // Safety net: if Tx 2 fails after Tx 1 funded vaultPda, immediately sweep tokens & WSOL straight to ownerWallet!
-      try {
-        const ownerTokenAta = getAssociatedTokenAddressSync(
-          params.tokenMint,
-          params.ownerWallet,
-          true,
-          params.tokenProgramId
+      // Tx 2 may still have landed (confirmation timeout). If the position exists, treat as opened.
+      const posInfo = await connection
+        .getAccountInfo(positionKeypair.publicKey, "confirmed")
+        .catch(() => null);
+      if (posInfo) {
+        console.warn(
+          `[vault] Tx 2 reported failure but position ${positionKeypair.publicKey.toBase58()} exists — treating as opened`
         );
-        const vaultWsolAta = getAssociatedTokenAddressSync(
-          WSOL_MINT,
-          vaultPda,
-          true,
-          TOKEN_PROGRAM_ID
-        );
-        const rescueTx = new Transaction();
-        if (params.tokenAmountRaw > 0n) {
-          rescueTx.add(
-            createAssociatedTokenAccountIdempotentInstruction(
-              params.strategy.publicKey,
-              ownerTokenAta,
-              params.ownerWallet,
-              params.tokenMint,
-              params.tokenProgramId
-            )
-          );
-          rescueTx.add(
-            buildSweepTokenToOwnerIx({
-              programId: vaultProgramId,
-              caller: params.strategy.publicKey,
-              owner: params.ownerWallet,
-              position: positionKeypair.publicKey,
-              vaultAta: vaultTokenAta,
-              ownerAta: ownerTokenAta,
-              tokenMint: params.tokenMint,
-              tokenProgramId: params.tokenProgramId,
-              amountRaw: 0n,
-              decimals: params.tokenDecimals ?? 6,
-            })
-          );
-        }
-        rescueTx.add(
-          buildCloseVaultTokenAccountIx({
-            programId: vaultProgramId,
-            caller: params.strategy.publicKey,
-            owner: params.ownerWallet,
-            position: positionKeypair.publicKey,
-            vaultAta: vaultTokenAta,
-            lamportDest: params.ownerWallet,
-            tokenProgramId: params.tokenProgramId,
-          })
-        );
-        if (await connection.getAccountInfo(vaultWsolAta, "confirmed")) {
-          rescueTx.add(
-            buildCloseVaultTokenAccountIx({
-              programId: vaultProgramId,
-              caller: params.strategy.publicKey,
-              owner: params.ownerWallet,
-              position: positionKeypair.publicKey,
-              vaultAta: vaultWsolAta,
-              lamportDest: params.ownerWallet,
-              tokenProgramId: TOKEN_PROGRAM_ID,
-            })
-          );
-        }
-        prependComputeBudget(rescueTx, config);
-        const rescueSig = await sendAndConfirmTransaction(
-          connection,
-          rescueTx,
-          [params.strategy.keypair],
-          { commitment: "confirmed", maxRetries: 2 }
-        );
-        console.warn(`[vault] Tx 2 failed — rescued vault funds straight to ownerWallet (${rescueSig})`);
-      } catch (rescueErr) {
-        console.error(
-          `[vault] Rescue sweep after Tx 2 failure failed:`,
-          rescueErr instanceof Error ? rescueErr.message : String(rescueErr)
-        );
+        return {
+          positionPubkey: positionKeypair.publicKey,
+          vaultPda: vaultPda.toBase58(),
+          signature: "UNCONFIRMED_BUT_POSITION_EXISTS",
+          lowerBinId: range.minBinId,
+          upperBinId: range.maxBinId,
+          activeBinId: activeBin.binId,
+        };
       }
-      throw openErr;
+      const rescued = await rescueVault("Tx 2 failed");
+      throw new VaultFundsReleasedError(
+        `Vault open failed after funding: ${openErr instanceof Error ? openErr.message : String(openErr)}`,
+        vaultPda.toBase58(),
+        rescued
+      );
     }
     console.log(
       `[vault] Opened non-custodial Meteora PositionV2 ${positionKeypair.publicKey.toBase58()} owned by PDA ${vaultPda.toBase58()} | tx: ${signature}`
@@ -990,6 +1119,47 @@ export async function claimMeteoraPositionFees(
  * inside the vault PDA, sweeps any token fees strictly to `ownerWallet`, and settles
  * pure SOL directly from `vaultPda -> ownerWallet` (minus <= 2% hardcoded fee to treasury).
  */
+/**
+ * Reads claimable fees straight from the on-chain Meteora position (cannot be inflated by
+ * donations / self-transfers, unlike balance deltas; red-team 2026-12-03 finding #5).
+ */
+export async function getPositionPendingFees(
+  connection: Connection,
+  poolAddress: string,
+  positionPubkey: string
+): Promise<{ solLamports: bigint; tokenRaw: bigint }> {
+  const dlmmPool = await loadDlmmPool(connection, poolAddress);
+  const pos: LbPosition = await dlmmPool.getPosition(new PublicKey(positionPubkey));
+  const isTokenX = !dlmmPool.tokenX.publicKey.equals(WSOL_MINT);
+  const feeX = BigInt(pos.positionData.feeX.toString());
+  const feeY = BigInt(pos.positionData.feeY.toString());
+  return isTokenX ? { solLamports: feeY, tokenRaw: feeX } : { solLamports: feeX, tokenRaw: feeY };
+}
+
+/**
+ * Current on-chain value of a position (SOL side + token side at the active-bin price), or null
+ * if the position account no longer exists (closed outside the engine).
+ */
+export async function getPositionOnChainValue(
+  connection: Connection,
+  poolAddress: string,
+  positionPubkey: string
+): Promise<{ exists: boolean; valueLamports: bigint }> {
+  const info = await connection.getAccountInfo(new PublicKey(positionPubkey), "confirmed");
+  if (!info) return { exists: false, valueLamports: 0n };
+  const dlmmPool = await loadDlmmPool(connection, poolAddress);
+  const pos: LbPosition = await dlmmPool.getPosition(new PublicKey(positionPubkey));
+  const activeBin = await dlmmPool.getActiveBin();
+  const isTokenX = !dlmmPool.tokenX.publicKey.equals(WSOL_MINT);
+  const totalX = Number(pos.positionData.totalXAmount || "0");
+  const totalY = Number(pos.positionData.totalYAmount || "0");
+  const lamportsPerRaw = poolLamportsPerRawToken(activeBin.price, isTokenX);
+  const sol = isTokenX ? totalY : totalX;
+  const tok = isTokenX ? totalX : totalY;
+  const value = sol + (Number.isFinite(lamportsPerRaw) ? tok * lamportsPerRaw : 0);
+  return { exists: true, valueLamports: BigInt(Math.max(0, Math.floor(value))) };
+}
+
 export async function claimVaultPositionFeesAndSettle(
   connection: Connection,
   config: AppConfig,

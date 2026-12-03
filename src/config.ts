@@ -57,7 +57,8 @@ const booleanEnv = z
 
 const envSchema = z.object({
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
-  HOST: z.string().default("0.0.0.0"),
+  // Security: bind to loopback by default; expose only through an authenticated tunnel/proxy.
+  HOST: z.string().default("127.0.0.1"),
   PUBLIC_BASE_URL: z.string().url().default("http://localhost:3000"),
 
   SOLANA_RPC_URL: z.string().url().default("https://api.mainnet-beta.solana.com"),
@@ -159,6 +160,20 @@ const envSchema = z.object({
   MONITOR_INTERVAL_MS: z.coerce.number().int().min(1000).default(10_000),
   PUMP_GRADUATION_GUARD_PCT: z.coerce.number().min(50).max(100).default(95),
 
+  // Security hardening knobs (red-team 2026-12-03)
+  // Max deviation between the DLMM pool active-bin price and the Jupiter market price before we refuse to LP.
+  POOL_PRICE_MAX_DEVIATION_BPS: z.coerce.number().int().min(50).max(5000).default(1500),
+  // Minimum time between on-chain fee claims for one position (bookmark is still bounced back).
+  FEE_HARVEST_COOLDOWN_MS: z.coerce.number().int().min(0).default(10 * 60 * 1000),
+  // Skip the on-chain claim when pending fees are worth less than this (SOL).
+  FEE_HARVEST_MIN_SOL: z.coerce.number().min(0).default(0.001),
+  // Bookmark sends below this fraction of the boomerang amount are treated as dust (not bounced, no claim).
+  FEE_HARVEST_MIN_BOOKMARK_BPS: z.coerce.number().int().min(0).max(8500).default(2500),
+  // Sub-minimum deposits worth at least this much (SOL) are refunded instead of silently kept.
+  DUST_REFUND_MIN_SOL: z.coerce.number().min(0).default(0.02),
+  // Fee-harvest points basis cap: max fee SOL counted per position per day, as bps of entry SOL value.
+  FEE_POINTS_DAILY_CAP_BPS: z.coerce.number().int().min(0).max(10_000).default(200),
+
   DRY_RUN: booleanEnv.default(false),
   ALLOW_EPHEMERAL_WALLETS: booleanEnv.default(false),
 });
@@ -214,6 +229,12 @@ export interface AppConfig {
   monitorIntervalMs: number;
   pumpGraduationGuardPct: number;
   dryRun: boolean;
+  poolPriceMaxDeviationBps: number;
+  feeHarvestCooldownMs: number;
+  feeHarvestMinLamports: bigint;
+  feeHarvestMinBookmarkBps: number;
+  dustRefundMinLamports: bigint;
+  feePointsDailyCapBps: number;
   protocolFeeWallet: PublicKey;
   strategies: Record<StrategyName, StrategySpec>;
   walletToStrategy: Map<string, StrategySpec>;
@@ -375,6 +396,12 @@ export function loadConfig(rawEnv: Record<string, string | undefined> = process.
   return {
     port: parsed.PORT,
     host: parsed.HOST,
+    poolPriceMaxDeviationBps: parsed.POOL_PRICE_MAX_DEVIATION_BPS,
+    feeHarvestCooldownMs: parsed.FEE_HARVEST_COOLDOWN_MS,
+    feeHarvestMinLamports: BigInt(Math.round(parsed.FEE_HARVEST_MIN_SOL * LAMPORTS_PER_SOL)),
+    feeHarvestMinBookmarkBps: parsed.FEE_HARVEST_MIN_BOOKMARK_BPS,
+    dustRefundMinLamports: BigInt(Math.round(parsed.DUST_REFUND_MIN_SOL * LAMPORTS_PER_SOL)),
+    feePointsDailyCapBps: parsed.FEE_POINTS_DAILY_CAP_BPS,
     publicBaseUrl,
     solanaRpcUrl: parsed.SOLANA_RPC_URL,
     solanaWsUrl: parsed.SOLANA_WS_URL.trim() || undefined,

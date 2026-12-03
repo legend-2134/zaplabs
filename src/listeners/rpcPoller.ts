@@ -138,6 +138,40 @@ export function extractIncomingTransferFromParsedTx(
 }
 
 /**
+ * SECURITY: Builds a transfer event for `signature` purely from the on-chain transaction
+ * (fetched from our own RPC), never from caller-supplied data. Used by the Helius webhook
+ * so a forged webhook body can never invent senders, mints or amounts.
+ */
+export async function fetchVerifiedTransferEvent(
+  ctx: RouterContext,
+  signature: string,
+  source: "webhook" | "rpc_poller"
+): Promise<IncomingTransferEvent | null> {
+  let parsedTx: ParsedTransactionWithMeta | null = null;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      parsedTx = await ctx.connection.getParsedTransaction(signature, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      });
+      if (parsedTx) break;
+    } catch {
+      // retry
+    }
+    if (attempt < 4) await new Promise((r) => setTimeout(r, 600 * attempt));
+  }
+  if (!parsedTx) return null;
+
+  for (const wallet of ctx.config.monitoredWallets.values()) {
+    const event = extractIncomingTransferFromParsedTx(signature, parsedTx, wallet.address, ctx.config);
+    if (event) {
+      return { ...event, source };
+    }
+  }
+  return null;
+}
+
+/**
  * Fallback WebSocket (`onLogs`) + periodic RPC poller (`getSignaturesForAddress`)
  * for local development without ngrok / public Helius webhooks.
  */

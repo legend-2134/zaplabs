@@ -27,6 +27,7 @@ import {
   claimMeteoraPositionFees,
   claimVaultPositionFeesAndSettle,
   closeVaultPositionAndSettle,
+  getPositionPendingFees,
   removeMeteoraLiquidity,
 } from "../services/meteora";
 import { transferUnderlyingTokens } from "./entry";
@@ -148,6 +149,43 @@ async function sendSolPayoutWithFee(
 }
 
 /**
+ * Executes a Jupiter swap to SOL and returns the SOL ACTUALLY received by the signer
+ * (min of quoted out and measured balance gain) instead of trusting the quote (finding #7).
+ */
+async function swapToSolMeasured(
+  connection: Connection,
+  config: AppConfig,
+  params: { inputMint: string; amount: bigint; signer: Keypair }
+): Promise<bigint> {
+  const quote = await getJupiterQuote(config, {
+    inputMint: params.inputMint,
+    outputMint: WSOL_MINT_STR,
+    amount: params.amount,
+    slippageBps: config.slippageBps,
+    swapMode: "ExactIn",
+  });
+  const before = config.dryRun
+    ? 0n
+    : BigInt(await connection.getBalance(params.signer.publicKey, "confirmed"));
+  const res = await executeJupiterSwap(connection, config, {
+    quote,
+    signer: params.signer,
+    wrapAndUnwrapSol: true,
+  });
+  if (config.dryRun) return res.outAmount;
+  const after = BigInt(await connection.getBalance(params.signer.publicKey, "confirmed"));
+  const gained = after > before ? after - before : 0n;
+  return gained < res.outAmount ? gained : res.outAmount;
+}
+
+/** Lamports per raw token at the position's entry valuation (used to value token-side fees). */
+function entryLamportsPerRaw(position: PositionRecord): number {
+  const raw = Number(position.entry_token_amount || "0");
+  if (!(raw > 0) || !(position.entry_sol_value > 0)) return 0;
+  return (position.entry_sol_value * LAMPORTS_PER_SOL) / raw;
+}
+
+/**
  * Legacy helper retained for math verification compatibility.
  */
 export function computeWithdrawalBps(
@@ -203,7 +241,59 @@ export async function executeBookmarkFeeHarvest(
     } (sender=${event.senderWallet}, sentRaw=${event.rawAmount.toString()}, isSol=${isSolTrigger})`
   );
 
+  const bounceTrigger = async (): Promise<string> =>
+    isSolTrigger
+      ? sendSolPayoutWithFee(connection, config, {
+          fromKeypair: receivingWallet.keypair,
+          recipientWallet: senderPubkey,
+          netUserLamports: event.rawAmount,
+          protocolFeeLamports: 0n,
+        })
+      : transferUnderlyingTokens(connection, config, {
+          senderKeypair: receivingWallet.keypair,
+          recipientWallet: senderPubkey,
+          tokenMint: tokenMintPubkey,
+          tokenProgramId,
+          rawAmount: event.rawAmount,
+          decimals: position.token_decimals,
+          label: "BOOKMARK_BOUNCE",
+        });
+
   try {
+    // Anti-spam (finding #6): per-position cooldown and a minimum pending-fee value before we spend
+    // several transactions on claim + settle. Inside the window we only bounce the bookmark back.
+    const nowMs = Date.now();
+    const inCooldown =
+      config.feeHarvestCooldownMs > 0 &&
+      (position.last_fee_harvest_at ?? 0) > 0 &&
+      nowMs - (position.last_fee_harvest_at ?? 0) < config.feeHarvestCooldownMs;
+
+    let pendingSolLamports = 0n;
+    let pendingValueLamports = 0n;
+    if (!config.dryRun && !inCooldown) {
+      const pending = await getPositionPendingFees(
+        connection,
+        position.pool_address,
+        position.position_pubkey
+      );
+      pendingSolLamports = pending.solLamports;
+      pendingValueLamports =
+        pending.solLamports +
+        BigInt(Math.floor(Number(pending.tokenRaw) * entryLamportsPerRaw(position)));
+    }
+
+    if (!config.dryRun && (inCooldown || pendingValueLamports < config.feeHarvestMinLamports)) {
+      const reason = inCooldown
+        ? `Fee harvest cooldown active (${Math.ceil(
+            (config.feeHarvestCooldownMs - (nowMs - (position.last_fee_harvest_at ?? 0))) / 1000
+          )}s left) — bookmark bounced, no claim`
+        : `Pending fees ${pendingValueLamports.toString()} lamports < minimum — bookmark bounced, no claim`;
+      const bounceSig = await bounceTrigger();
+      db.updateSignatureStatus(event.signature, "COMPLETED", "FEE_HARVEST", reason);
+      return { status: "SKIPPED", bounceBackSignature: bounceSig, reason };
+    }
+    db.updateLastFeeHarvestAt(position.id, nowMs);
+
     // Non-Custodial Pinocchio On-Chain Vault path (when position is owned by a PositionVault PDA)
     if (position.vault_pda && !config.dryRun) {
       const vaultRes = await claimVaultPositionFeesAndSettle(connection, config, {
@@ -216,25 +306,14 @@ export async function executeBookmarkFeeHarvest(
         tokenProgramId,
       });
 
-      const bounceBackSig = isSolTrigger
-        ? await sendSolPayoutWithFee(connection, config, {
-            fromKeypair: receivingWallet.keypair,
-            recipientWallet: senderPubkey,
-            netUserLamports: event.rawAmount,
-            protocolFeeLamports: 0n,
-          })
-        : await transferUnderlyingTokens(connection, config, {
-            senderKeypair: receivingWallet.keypair,
-            recipientWallet: senderPubkey,
-            tokenMint: tokenMintPubkey,
-            tokenProgramId,
-            rawAmount: event.rawAmount,
-            decimals: position.token_decimals,
-            label: "BOOKMARK_BOUNCE",
-          });
+      const bounceBackSig = await bounceTrigger();
 
       const settleSig = vaultRes.signatures[vaultRes.signatures.length - 1] ?? bounceBackSig;
-      const grossLamports = vaultRes.ownerSolReceivedLamports + vaultRes.treasuryFeeLamports;
+      // Accounting from the on-chain pending fees read BEFORE the claim, never from wallet balance
+      // deltas (an owner could self-transfer SOL during settlement to fake huge fees; finding #5).
+      const grossLamports = pendingValueLamports;
+      const vaultFeeLamports = (pendingSolLamports * BigInt(config.protocolFeeBps)) / 10_000n;
+      const vaultNetLamports = pendingSolLamports - vaultFeeLamports;
 
       db.insertPayout({
         position_id: position.id,
@@ -245,10 +324,10 @@ export async function executeBookmarkFeeHarvest(
         payout_signature: settleSig,
         receipt_burned_raw: 0,
         gross_sol_lamports: grossLamports,
-        protocol_fee_lamports: vaultRes.treasuryFeeLamports,
+        protocol_fee_lamports: vaultFeeLamports,
         rent_refunded_lamports: 0n,
-        net_sol_lamports: vaultRes.ownerSolReceivedLamports,
-        notes: `On-chain Vault Fee Harvest (${position.vault_pda}) | tokensSwept=${vaultRes.tokensSweptRaw.toString()} | bounce=${bounceBackSig}`,
+        net_sol_lamports: vaultNetLamports,
+        notes: `On-chain Vault Fee Harvest (${position.vault_pda}) | pendingSol=${pendingSolLamports.toString()} | tokensSwept=${vaultRes.tokensSweptRaw.toString()} | bounce=${bounceBackSig}`,
       });
 
       db.updateSignatureStatus(event.signature, "COMPLETED", "FEE_HARVEST");
@@ -262,6 +341,7 @@ export async function executeBookmarkFeeHarvest(
         grossFeesLamports: grossLamports,
         triggerSignature: event.signature,
         payoutSignature: settleSig,
+        dailyCapBps: config.feePointsDailyCapBps,
       });
       schedulePointsSnapshotSync(db, config);
 
@@ -270,8 +350,8 @@ export async function executeBookmarkFeeHarvest(
         payoutType: "FEE_HARVEST",
         payoutSignature: settleSig,
         bounceBackSignature: bounceBackSig,
-        netSolLamports: vaultRes.ownerSolReceivedLamports,
-        protocolFeeLamports: vaultRes.treasuryFeeLamports,
+        netSolLamports: vaultNetLamports,
+        protocolFeeLamports: vaultFeeLamports,
       };
     }
 
@@ -316,19 +396,11 @@ export async function executeBookmarkFeeHarvest(
     // Swap newly claimed token-side fees to SOL if configured
     if (claimedTokenRaw > 0n && config.swapClaimedTokenFeesToSol) {
       try {
-        const feeSwapQuote = await getJupiterQuote(config, {
+        claimedSolLamports += await swapToSolMeasured(connection, config, {
           inputMint: position.token_mint,
-          outputMint: WSOL_MINT_STR,
           amount: claimedTokenRaw,
-          slippageBps: config.slippageBps,
-          swapMode: "ExactIn",
-        });
-        const swapRes = await executeJupiterSwap(connection, config, {
-          quote: feeSwapQuote,
           signer: positionStrategy.keypair,
-          wrapAndUnwrapSol: true,
         });
-        claimedSolLamports += swapRes.outAmount;
       } catch (swapErr) {
         console.warn(
           `[exit] Claimed token fee swap skipped (likely dust):`,
@@ -354,25 +426,7 @@ export async function executeBookmarkFeeHarvest(
     });
 
     // Bounce bookmark tokens (or native SOL trigger) right back so bookmark resets to 100%!
-    let bounceBackSig: string;
-    if (isSolTrigger) {
-      bounceBackSig = await sendSolPayoutWithFee(connection, config, {
-        fromKeypair: receivingWallet.keypair,
-        recipientWallet: senderPubkey,
-        netUserLamports: event.rawAmount,
-        protocolFeeLamports: 0n,
-      });
-    } else {
-      bounceBackSig = await transferUnderlyingTokens(connection, config, {
-        senderKeypair: receivingWallet.keypair,
-        recipientWallet: senderPubkey,
-        tokenMint: tokenMintPubkey,
-        tokenProgramId,
-        rawAmount: event.rawAmount,
-        decimals: position.token_decimals,
-        label: "BOOKMARK_BOUNCE",
-      });
-    }
+    const bounceBackSig = await bounceTrigger();
 
     db.insertPayout({
       position_id: position.id,
@@ -398,6 +452,7 @@ export async function executeBookmarkFeeHarvest(
       grossFeesLamports: payoutMath.grossOutputLamports,
       triggerSignature: event.signature,
       payoutSignature: payoutSig === "NOOP_ZERO_PAYOUT" ? bounceBackSig : payoutSig,
+      dailyCapBps: config.feePointsDailyCapBps,
     });
     schedulePointsSnapshotSync(db, config);
 
@@ -602,19 +657,11 @@ export async function executeBookmarkFullExit(
     const totalTokensToSwap = withdrawnTokenRaw + consolidatedBookmarkRaw;
     if (totalTokensToSwap > 0n) {
       try {
-        const exitSwapQuote = await getJupiterQuote(config, {
+        withdrawnLpSolLamports += await swapToSolMeasured(connection, config, {
           inputMint: position.token_mint,
-          outputMint: WSOL_MINT_STR,
           amount: totalTokensToSwap,
-          slippageBps: config.slippageBps,
-          swapMode: "ExactIn",
-        });
-        const swapRes = await executeJupiterSwap(connection, config, {
-          quote: exitSwapQuote,
           signer: positionStrategy.keypair,
-          wrapAndUnwrapSol: true,
         });
-        withdrawnLpSolLamports += swapRes.outAmount;
       } catch (swapErr) {
         // If only tiny dust bookmark tokens existed and LP was already 100% SOL, don't abort exit
         if (withdrawnTokenRaw > 0n) {
@@ -829,19 +876,11 @@ export async function executeAutomatedExit(
 
     if (withdrawnTokenRaw > 0n) {
       try {
-        const swapQuote = await getJupiterQuote(config, {
+        withdrawnLpSolLamports += await swapToSolMeasured(connection, config, {
           inputMint: position.token_mint,
-          outputMint: WSOL_MINT_STR,
           amount: withdrawnTokenRaw,
-          slippageBps: config.slippageBps,
-          swapMode: "ExactIn",
-        });
-        const swapRes = await executeJupiterSwap(connection, config, {
-          quote: swapQuote,
           signer: positionStrategy.keypair,
-          wrapAndUnwrapSol: true,
         });
-        withdrawnLpSolLamports += swapRes.outAmount;
       } catch (swapErr) {
         console.warn(
           `[exit] Residual token swap during ${trigger.payoutType} failed:`,

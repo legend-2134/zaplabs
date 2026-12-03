@@ -291,7 +291,7 @@ async function main(): Promise<void> {
 =====================================================================
   HTTP Server : http://${config.host}:${server.port}
   Public URL  : ${config.publicBaseUrl}
-  RPC URL     : ${config.solanaRpcUrl}
+  RPC URL     : ${config.solanaRpcUrl.replace(/(api[-_]?key=)[^&]+/i, "$1***")}
   Listener    : ${config.listenerMode}
   Dry Run     : ${config.dryRun}
   Rent Refund : ${config.refundPositionRentToUser} (entryFee=${config.entryFeeBps} bps, exitFee=${config.protocolFeeBps} bps)

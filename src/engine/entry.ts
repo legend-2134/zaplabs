@@ -1,7 +1,10 @@
 import {
+  ExtensionType,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
+  getExtensionTypes,
+  getMint,
   createTransferCheckedInstruction,
   getAccount,
   getAssociatedTokenAddressSync,
@@ -35,6 +38,8 @@ import {
   getTokenSolValuation,
 } from "../services/jupiter";
 import {
+  VaultFundsReleasedError,
+  checkPoolPriceAgainstMarket,
   createPoolIfMissing,
   findBestDlmmPool,
   openMeteoraPosition,
@@ -308,7 +313,8 @@ async function forwardEntryFeeToTreasury(
 async function withRetry<T>(
   label: string,
   fn: () => Promise<T>,
-  maxAttempts = 3
+  maxAttempts = 3,
+  shouldRetry: (err: unknown) => boolean = () => true
 ): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -316,6 +322,9 @@ async function withRetry<T>(
       return await fn();
     } catch (err) {
       lastErr = err;
+      if (!shouldRetry(err)) {
+        throw err;
+      }
       console.warn(
         `[entry] ${label} attempt ${attempt}/${maxAttempts} failed:`,
         err instanceof Error ? err.message : String(err)
@@ -326,6 +335,70 @@ async function withRetry<T>(
     }
   }
   throw lastErr;
+}
+
+/** Token-2022 extensions that cannot claw back, freeze, tax or hook our transfers. */
+const SAFE_TOKEN_2022_EXTENSIONS = new Set<ExtensionType>([
+  ExtensionType.MetadataPointer,
+  ExtensionType.TokenMetadata,
+  ExtensionType.GroupPointer,
+  ExtensionType.TokenGroup,
+  ExtensionType.GroupMemberPointer,
+  ExtensionType.TokenGroupMember,
+  ExtensionType.MintCloseAuthority,
+  ExtensionType.ImmutableOwner,
+]);
+
+/** Returns a reason string if the mint uses a dangerous Token-2022 extension, else null. */
+export async function findUnsafeMintReason(
+  connection: Connection,
+  mint: PublicKey,
+  tokenProgramId: PublicKey
+): Promise<string | null> {
+  if (!tokenProgramId.equals(TOKEN_2022_PROGRAM_ID)) return null;
+  const info = await getMint(connection, mint, "confirmed", TOKEN_2022_PROGRAM_ID);
+  const unsafe = getExtensionTypes(info.tlvData).filter((e) => !SAFE_TOKEN_2022_EXTENSIONS.has(e));
+  if (unsafe.length === 0) return null;
+  return `Token-2022 mint uses unsupported extensions: ${unsafe
+    .map((e) => ExtensionType[e] ?? String(e))
+    .join(", ")}`;
+}
+
+/**
+ * Near-spot market price (lamports per raw token) from a small Jupiter quote, so the pool
+ * sanity check is not skewed by the price impact of selling the whole deposit.
+ */
+async function getMarketLamportsPerRaw(
+  config: AppConfig,
+  mint: string,
+  depositRaw: bigint,
+  fallbackLamports: bigint
+): Promise<number> {
+  const probe = depositRaw / 20n > 0n ? depositRaw / 20n : depositRaw;
+  try {
+    const q = await getJupiterQuote(config, {
+      inputMint: mint,
+      outputMint: WSOL_MINT_STR,
+      amount: probe,
+      slippageBps: config.slippageBps,
+      swapMode: "ExactIn",
+    });
+    const price = Number(q.outAmount) / Number(q.inAmount || probe);
+    if (Number.isFinite(price) && price > 0) return price;
+  } catch {
+    // fall through
+  }
+  return Number(fallbackLamports) / Number(depositRaw);
+}
+
+async function tokenAccountExists(
+  connection: Connection,
+  owner: PublicKey,
+  mint: PublicKey,
+  tokenProgramId: PublicKey
+): Promise<boolean> {
+  const ata = getAssociatedTokenAddressSync(mint, owner, true, tokenProgramId);
+  return Boolean(await connection.getAccountInfo(ata, "confirmed").catch(() => null));
 }
 
 /**
@@ -354,6 +427,21 @@ export async function executeEntry(
     `[entry] Processing deposit ${event.signature}: ${event.rawAmount.toString()} raw of ${event.mint} from ${event.senderWallet} -> ${strategy.handle} (${strategy.name})`
   );
 
+  // 0. Refuse Token-2022 mints that can claw back, freeze, tax or hook transfers (never touch them).
+  if (!config.dryRun) {
+    let unsafeReason: string | null = null;
+    try {
+      unsafeReason = await findUnsafeMintReason(connection, tokenMintPubkey, tokenProgramId);
+    } catch (err) {
+      unsafeReason = `Mint inspection failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    if (unsafeReason) {
+      console.warn(`[entry] Ignoring ${event.mint}: ${unsafeReason}`);
+      db.updateSignatureStatus(event.signature, "IGNORED", "IGNORED", unsafeReason);
+      return { status: "IGNORED_DUST", reason: unsafeReason };
+    }
+  }
+
   // 1. Validate deposit SOL value via Jupiter Swap v1 Quote API
   let valuation;
   try {
@@ -369,6 +457,42 @@ export async function executeEntry(
 
   if (valuation.estimatedLamports < config.minDepositLamports) {
     const reason = `Deposit worth ${valuation.estimatedSol.toFixed(4)} SOL < minimum ${config.minDepositSol} SOL`;
+    // Refund real-but-too-small deposits (worth >= DUST_REFUND_MIN_SOL) instead of silently keeping them.
+    // True dust is ignored so spam cannot make us pay a tx (or ATA rent) per transfer.
+    if (
+      config.dustRefundMinLamports > 0n &&
+      valuation.estimatedLamports >= config.dustRefundMinLamports &&
+      (config.dryRun ||
+        (await tokenAccountExists(connection, senderPubkey, tokenMintPubkey, tokenProgramId)))
+    ) {
+      try {
+        const refundSig = await refundTokensToSender(connection, config, {
+          strategyKeypair: strategy.keypair,
+          recipientWallet: senderPubkey,
+          tokenMint: tokenMintPubkey,
+          tokenProgramId,
+          rawAmount: event.rawAmount,
+          decimals: event.decimals,
+        });
+        db.insertPayout({
+          recipient_wallet: event.senderWallet,
+          payout_type: "REFUND",
+          trigger_signature: event.signature,
+          payout_signature: refundSig,
+          gross_sol_lamports: 0n,
+          protocol_fee_lamports: 0n,
+          net_sol_lamports: 0n,
+          notes: `Below-minimum deposit refunded: ${reason}`,
+        });
+        db.updateSignatureStatus(event.signature, "FAILED", "ENTRY", `Refunded: ${reason}`);
+        return { status: "REFUNDED", refundSignature: refundSig, reason };
+      } catch (refundErr) {
+        console.warn(
+          `[entry] Below-minimum refund failed for ${event.signature}:`,
+          refundErr instanceof Error ? refundErr.message : String(refundErr)
+        );
+      }
+    }
     console.log(`[entry] Ignoring dust transfer ${event.signature}: ${reason}`);
     db.updateSignatureStatus(event.signature, "IGNORED", "IGNORED", reason);
     return { status: "IGNORED_DUST", reason };
@@ -415,10 +539,24 @@ export async function executeEntry(
   let accumulatedRefundableSol = 0n;
   let positionOpened = false;
 
+  // Near-spot market price used to reject mispriced / manipulated pools (finding #4)
+  const marketLamportsPerRaw = config.dryRun
+    ? undefined
+    : await getMarketLamportsPerRaw(config, event.mint, event.rawAmount, valuation.estimatedLamports);
+
   try {
     // 2. Discover best TOKEN/WSOL Meteora DLMM pool (Datapi + on-chain PDA check)
     let pool = await findBestDlmmPool(config, event.mint, connection);
     const needsNewPool = !pool && config.autoCreateMissingPool;
+
+    // Check an existing pool's price BEFORE spending anything (throws -> full refund below)
+    if (pool && marketLamportsPerRaw !== undefined) {
+      await checkPoolPriceAgainstMarket(connection, {
+        poolAddress: pool.address,
+        marketLamportsPerRaw,
+        maxDeviationBps: config.poolPriceMaxDeviationBps,
+      });
+    }
 
     if (!pool && !needsNewPool) {
       const reason = `No active Meteora DLMM TOKEN/WSOL pool found for ${event.mint} (AUTO_CREATE_MISSING_POOL=false)`;
@@ -531,7 +669,9 @@ export async function executeEntry(
 
     // 4a.5 Permissionlessly deploy the new Meteora DLMM pool now that rent SOL is self-funded!
     if (!pool) {
-      const pricePerLamport = Number(valuation.estimatedLamports) / Number(event.rawAmount);
+      // Seed the new pool at the near-spot market price (not the full-deposit price incl. impact)
+      const pricePerLamport =
+        marketLamportsPerRaw ?? Number(valuation.estimatedLamports) / Number(event.rawAmount);
       pool = await withRetry("createPoolIfMissing", () =>
         createPoolIfMissing(connection, config, {
           tokenMint: tokenMintPubkey,
@@ -601,7 +741,9 @@ export async function executeEntry(
     }
 
     // 5. Open isolated Meteora DLMM PositionV2 (owned by on-chain Pinocchio Vault PDA when enabled!)
-    const openResult = await withRetry("openMeteoraPosition", () =>
+    const openResult = await withRetry(
+      "openMeteoraPosition",
+      () =>
       openMeteoraPosition(connection, config, {
         poolAddress: pool.address,
         strategy,
@@ -612,7 +754,13 @@ export async function executeEntry(
         tokenMint: tokenMintPubkey,
         tokenDecimals: decimals,
         tokenProgramId,
-      })
+        marketLamportsPerRaw,
+      }),
+      3,
+      // Never retry once a vault may have been funded, or when the pool price is rejected
+      (err) =>
+        !(err instanceof VaultFundsReleasedError) &&
+        !(err instanceof Error && err.message.includes("refusing to LP"))
     );
     positionOpened = true;
 
@@ -716,6 +864,45 @@ export async function executeEntry(
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     console.error(`[entry] Entry failed for ${event.signature}: ${errMsg}`);
+
+    if (err instanceof VaultFundsReleasedError) {
+      // The vault was funded and its contents were swept to the owner (or remain in the owner's vault,
+      // which the owner can withdraw directly). Return ONLY the reserved boomerang tokens: refunding the
+      // working tokens / SOL leg again would pay twice from the keeper float. The upfront skim is kept
+      // to cover the rent already spent on Tx 1.
+      const note = `Vault open failed after funding (vault=${err.vaultPda}, rescued=${err.rescued}); funds returned via vault; boomerang refunded`;
+      if (!err.rescued) {
+        console.error(`[entry] CRITICAL: ${note} — rescue failed, funds remain in owner-controlled vault`);
+      }
+      let refundSig: string | null = null;
+      try {
+        refundSig = await refundTokensToSender(connection, config, {
+          strategyKeypair: strategy.keypair,
+          recipientWallet: senderPubkey,
+          tokenMint: tokenMintPubkey,
+          tokenProgramId,
+          rawAmount: boomerangRawAmount,
+          decimals: event.decimals,
+        });
+      } catch (refundErr) {
+        console.error(
+          `[entry] Boomerang refund after vault release failed:`,
+          refundErr instanceof Error ? refundErr.message : String(refundErr)
+        );
+      }
+      db.insertPayout({
+        recipient_wallet: event.senderWallet,
+        payout_type: "REFUND",
+        trigger_signature: event.signature,
+        payout_signature: refundSig,
+        gross_sol_lamports: 0n,
+        protocol_fee_lamports: 0n,
+        net_sol_lamports: 0n,
+        notes: `${note}: ${errMsg}`,
+      });
+      db.updateSignatureStatus(event.signature, "FAILED", "ENTRY", `${note}: ${errMsg}`);
+      return { status: "REFUNDED", refundSignature: refundSig ?? undefined, reason: errMsg };
+    }
 
     if (!positionOpened) {
       // Safety net: refund unspent working tokens + reserved boomerang + any swapped SOL

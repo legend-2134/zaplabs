@@ -8,6 +8,7 @@ import {
   type RouteResult,
   type RouterContext,
 } from "../engine/router";
+import { fetchVerifiedTransferEvent } from "./rpcPoller";
 
 export interface HeliusTokenTransfer {
   fromUserAccount?: string;
@@ -64,6 +65,9 @@ function uiAmountToRawBigInt(uiAmount: number, decimals: number): bigint {
 }
 
 /**
+ * NOTE: UNTRUSTED. Kept for diagnostics/tests only; routing never uses this output
+ * (see handleHeliusWebhookRequest, which re-derives transfers from chain).
+ *
  * Extracts normalized incoming SPL / Token-2022 transfers targeting one of our 3 strategy wallets
  * from a Helius Enhanced Transaction payload.
  */
@@ -204,9 +208,27 @@ async function enrichTokenProgramAndDecimals(
   return event;
 }
 
+const SIGNATURE_RE = /^[1-9A-HJ-NP-Za-km-z]{64,90}$/;
+const MAX_SIGNATURES_PER_REQUEST = 100;
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const ab = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < Math.max(ab.length, bb.length); i++) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+}
+
 /**
  * Handles an incoming HTTP POST to `/webhook/helius`.
- * Acquires the SQLite idempotency lock BEFORE routing so webhook retries are strictly no-ops.
+ *
+ * SECURITY (red-team 2026-12-03):
+ * - Requires HELIUS_WEBHOOK_SECRET. With no secret configured the endpoint is disabled.
+ * - The body is used ONLY as a list of candidate signatures. Every transfer (sender, mint,
+ *   amount, destination) is re-derived from the confirmed on-chain transaction via our own RPC,
+ *   so forged payloads cannot trigger entries, refunds, bounces or exits.
  */
 export async function handleHeliusWebhookRequest(
   req: Request,
@@ -214,13 +236,16 @@ export async function handleHeliusWebhookRequest(
 ): Promise<Response> {
   const { config, db } = ctx;
 
-  // Strict webhook shared-secret verification when HELIUS_WEBHOOK_SECRET is configured
   const expectedSecret = config.heliusWebhookSecret || config.heliusWebhookAuthHeader;
-  if (expectedSecret) {
-    const authHeader = req.headers.get("authorization") ?? "";
-    if (authHeader !== expectedSecret) {
-      return Response.json({ error: "Unauthorized webhook signature" }, { status: 401 });
-    }
+  if (!expectedSecret) {
+    return Response.json(
+      { error: "Webhook disabled: HELIUS_WEBHOOK_SECRET is not configured" },
+      { status: 503 }
+    );
+  }
+  const authHeader = req.headers.get("authorization") ?? "";
+  if (!constantTimeEquals(authHeader, expectedSecret)) {
+    return Response.json({ error: "Unauthorized webhook signature" }, { status: 401 });
   }
 
   let payload: unknown;
@@ -230,40 +255,44 @@ export async function handleHeliusWebhookRequest(
     return Response.json({ error: "Invalid JSON payload" }, { status: 400 });
   }
 
-  const transactions: HeliusEnhancedTransaction[] = Array.isArray(payload)
-    ? (payload as HeliusEnhancedTransaction[])
-    : [payload as HeliusEnhancedTransaction];
+  const items: unknown[] = Array.isArray(payload) ? payload : [payload];
+  const signatures: string[] = [];
+  for (const item of items) {
+    const sig = (item as { signature?: unknown } | null)?.signature;
+    if (typeof sig === "string" && SIGNATURE_RE.test(sig) && !signatures.includes(sig)) {
+      signatures.push(sig);
+    }
+    if (signatures.length >= MAX_SIGNATURES_PER_REQUEST) break;
+  }
 
   const results: Array<{ signature: string; status: string; route?: RouteResult["route"] }> = [];
 
-  for (const tx of transactions) {
-    if (!tx?.signature) continue;
-
-    const incomingEvents = parseHeliusEnhancedTransaction(tx, config);
-    if (incomingEvents.length === 0) {
+  for (const signature of signatures) {
+    if (db.isSignatureProcessed(signature)) {
+      results.push({ signature, status: "DUPLICATE_IGNORED" });
       continue;
     }
 
-    // Atomic idempotency lock in SQLite
-    const acquired = db.tryAcquireSignatureLock(tx.signature, "webhook");
+    const verified = await fetchVerifiedTransferEvent(ctx, signature, "webhook");
+    if (!verified) {
+      results.push({ signature, status: "NO_VERIFIED_TRANSFER" });
+      continue;
+    }
+
+    const acquired = db.tryAcquireSignatureLock(signature, "webhook");
     if (!acquired) {
-      results.push({ signature: tx.signature, status: "DUPLICATE_IGNORED" });
+      results.push({ signature, status: "DUPLICATE_IGNORED" });
       continue;
     }
 
-    // Process the primary incoming transfer for this signature
-    const enriched = await enrichTokenProgramAndDecimals(ctx, incomingEvents[0]);
+    const enriched = await enrichTokenProgramAndDecimals(ctx, verified);
     try {
       const routeResult = await routeIncomingTransfer(ctx, enriched);
-      results.push({
-        signature: tx.signature,
-        status: "PROCESSED",
-        route: routeResult.route,
-      });
+      results.push({ signature, status: "PROCESSED", route: routeResult.route });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      db.updateSignatureStatus(tx.signature, "FAILED", "UNKNOWN", errMsg);
-      results.push({ signature: tx.signature, status: "ERROR" });
+      db.updateSignatureStatus(signature, "FAILED", "UNKNOWN", errMsg);
+      results.push({ signature, status: "ERROR" });
     }
   }
 
