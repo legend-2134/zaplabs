@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ZapLabs — Brand Kit &amp; Pump.fun PFPs</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        background: #080809;
+        color: #f4f3ef;
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+        padding: 24px 16px 48px;
+      }
+      .wrap { max-width: 920px; margin: 0 auto; }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        border-bottom: 1px solid rgba(255,255,255,0.14);
+        padding-bottom: 14px;
+        margin-bottom: 24px;
+      }
+      h1 { font-size: 18px; letter-spacing: -0.02em; }
+      .sub { font-size: 12px; color: #9a9a9a; font-family: ui-monospace, monospace; }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 18px;
+      }
+      .card {
+        border: 1px solid rgba(255,255,255,0.14);
+        background: #101012;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .card img {
+        width: 100%;
+        aspect-ratio: 1 / 1;
+        object-fit: cover;
+        background: #000;
+        display: block;
+      }
+      .card.wide { grid-column: 1 / -1; }
+      .card.wide img { aspect-ratio: 1200 / 630; }
+      .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      .handle { font-size: 18px; font-weight: 700; }
+      .tag { font-size: 11px; font-family: ui-monospace, monospace; color: #ff4d00; font-weight: 700; }
+      .tag.green { color: #00e58b; }
+      .bio {
+        font-size: 12px;
+        line-height: 1.45;
+        color: #b5b5b5;
+        background: #09090a;
+        border: 1px solid rgba(255,255,255,0.1);
+        padding: 10px;
+        font-family: ui-monospace, monospace;
+      }
+      .actions { display: flex; gap: 8px; }
+      a.btn, button.btn {
+        flex: 1;
+        text-align: center;
+        text-decoration: none;
+        padding: 10px 12px;
+        font-size: 11px;
+        font-family: ui-monospace, monospace;
+        font-weight: 700;
+        text-transform: uppercase;
+        border: 1px solid rgba(255,255,255,0.18);
+        background: #17171a;
+        color: #f4f3ef;
+        cursor: pointer;
+      }
+      a.btn.primary { background: #ff4d00; border-color: #ff4d00; color: #fff; }
+      button.btn:active { opacity: 0.7; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>ZAPLABS // BRAND KIT</h1>
+        <span class="sub">LONG-PRESS ANY IMAGE TO SAVE TO PHOTOS</span>
+      </header>
+
+      <div class="grid" id="grid"></div>
+    </div>
+
+    <script>
+      const items = [
+        {
+          handle: "@zaplp",
+          tag: "2.0X S01 · WIDE CHOP",
+          img: "/brand/zaplp.png?v=3",
+          file: "zaplp.png",
+          bio: "Send any coin here to earn SOL trading fees automatically on Meteora (balanced range). You'll get a tiny piece of your coin back — send 50% back to claim SOL fees, or Max to withdraw everything. zaplabs.fun"
+        },
+        {
+          handle: "@uponlylp",
+          tag: "2.5X S01 · SCALE-OUT",
+          img: "/brand/uponlylp.png?v=3",
+          file: "uponlylp.png",
+          bio: "Send any coin here to gradually sell into SOL as it pumps while earning Meteora fees (zero dump on entry). You'll get a tiny piece back — send 50% to claim fees, or Max to withdraw. zaplabs.fun"
+        },
+        {
+          handle: "@wicklp",
+          tag: "3.0X S01 · WICK CATCHER",
+          img: "/brand/wicklp.png?v=3",
+          file: "wicklp.png",
+          bio: "Send any coin here to earn big fees when the chart dumps and bounces on Meteora. You'll get a tiny piece of your coin back — send 50% back to claim SOL fees, or Max to withdraw everything. zaplabs.fun"
+        },
+        {
+          handle: "X / Social Card",
+          tag: "1200×630 BANNER",
+          wide: true,
+          img: "/brand/og-card.png?v=3",
+          file: "og-card.png",
+          bio: ""
+        },
+        {
+          handle: "X Launch Demo Video",
+          tag: "1920×1080 · 37s MP4",
+          wide: true,
+          video: "/brand/zaplabs-demo.mp4?v=1",
+          file: "zaplabs-demo.mp4",
+          bio: ""
+        }
+      ];
+
+      const grid = document.getElementById("grid");
+      items.forEach((it) => {
+        const el = document.createElement("div");
+        el.className = "card" + (it.wide ? " wide" : "");
+        const mediaHtml = it.video
+          ? `<video src="${it.video}" controls playsinline preload="metadata" style="width:100%;aspect-ratio:16/9;background:#000;display:block;"></video>`
+          : `<img src="${it.img}" alt="${it.handle}" />`;
+        const href = it.video || it.img;
+        const dlLabel = it.video ? "Download MP4" : "Download PNG";
+        el.innerHTML = `
+          <div class="row">
+            <span class="handle">${it.handle}</span>
+            <span class="tag ${it.green ? "green" : ""}">${it.tag}</span>
+          </div>
+          ${mediaHtml}
+          ${it.bio ? `<div class="bio">${it.bio}</div>` : ""}
+          <div class="actions">
+            <a class="btn primary" href="${href}" download="${it.file}">${dlLabel}</a>
+            ${it.bio ? `<button class="btn" type="button">Copy Bio</button>` : ""}
+          </div>
+        `;
+        const btn = el.querySelector("button");
+        if (btn) {
+          btn.onclick = async () => {
+            await navigator.clipboard.writeText(it.bio);
+            btn.textContent = "Copied!";
+            setTimeout(() => (btn.textContent = "Copy Bio"), 1500);
+          };
+        }
+        grid.appendChild(el);
+      });
+    </script>
+  </body>
+</html>

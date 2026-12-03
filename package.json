@@ -1,0 +1,29 @@
+{
+  "name": "pump-zap-lp",
+  "version": "1.0.0",
+  "description": "1-Send Native LP Engine for Pump.fun Mobile App powered by Meteora DLMM, Jupiter v6, and Token-2022 Receipts",
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "dev": "bun --watch src/index.ts",
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test",
+    "generate-wallets": "bun run scripts/generate-wallets.ts",
+    "simulate-deposit": "bun run scripts/simulate-deposit.ts",
+    "verify-math-and-db": "bun run scripts/verify-math-and-db.ts"
+  },
+  "dependencies": {
+    "@meteora-ag/dlmm": "^1.9.14",
+    "@solana/spl-token": "^0.4.9",
+    "@solana/spl-token-metadata": "^0.1.6",
+    "@solana/web3.js": "^1.98.0",
+    "bn.js": "^5.2.1",
+    "bs58": "^6.0.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/bn.js": "^5.2.0",
+    "@types/bun": "latest",
+    "typescript": "^5.7.3"
+  }
+}

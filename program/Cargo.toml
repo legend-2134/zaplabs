@@ -1,0 +1,23 @@
+[package]
+name = "pump-zap-vault"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-lean non-custodial Pinocchio Solana vault program for Pump-Zap-LP Meteora DLMM positions"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = []
+no-entrypoint = []
+
+[dependencies]
+pinocchio = "0.8"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+overflow-checks = true

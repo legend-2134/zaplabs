@@ -1,0 +1,32 @@
+# Dependencies & builds
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vercel/
+**/.vercel/
+*.tsbuildinfo
+**/*.tsbuildinfo
+
+# Secrets & local env files (NEVER commit)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Keypairs & Solana build artifacts
+program/target/
+program/*-keypair.json
+**/*keypair*.json
+
+# Runtime state & logs
+data/
+logs/
+video_inbox/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+.DS_Store
