@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ZapLabs — Token &amp; X Brand Kit</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        background: #060606;
+        color: #f4f3ef;
+        font-family: "Space Grotesk", -apple-system, sans-serif;
+        padding: 28px 16px 80px;
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap { max-width: 980px; margin: 0 auto; }
+      .mono { font-family: "JetBrains Mono", monospace; }
+      .topbar {
+        display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+        gap: 12px; padding-bottom: 18px; border-bottom: 1px solid #1c1c1c; margin-bottom: 28px;
+      }
+      .tag {
+        display: inline-flex; align-items: center; gap: 8px;
+        font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: #ff550e;
+      }
+      .dot { width: 7px; height: 7px; border-radius: 99px; background: #ff4d00; }
+      h1 { font-size: clamp(26px, 4vw, 36px); letter-spacing: -0.025em; margin-top: 6px; }
+      .sub { color: #8c8b86; font-size: 14px; margin-top: 4px; }
+      .section-title {
+        font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase;
+        color: #8c8b86; margin: 36px 0 14px; display: flex; justify-content: space-between; align-items: center;
+      }
+      /* Live X Profile Mockup */
+      .x-mock {
+        background: #000000;
+        border: 1px solid #222;
+        border-radius: 16px;
+        overflow: hidden;
+      }
+      .x-banner-box {
+        width: 100%;
+        aspect-ratio: 3 / 1;
+        background: #000;
+        position: relative;
+        overflow: hidden;
+      }
+      .x-banner-box img {
+        width: 100%; height: 100%; object-fit: cover; display: block;
+      }
+      .x-body {
+        padding: 0 20px 22px;
+        position: relative;
+      }
+      .x-avatar-row {
+        display: flex; justify-content: space-between; align-items: flex-end;
+        margin-top: -11%;
+        margin-bottom: 12px;
+      }
+      .x-avatar {
+        width: clamp(78px, 16%, 134px);
+        aspect-ratio: 1 / 1;
+        border-radius: 999px;
+        border: 4px solid #000;
+        background: #000;
+        overflow: hidden;
+        position: relative;
+        z-index: 2;
+      }
+      .x-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .x-follow {
+        background: #f4f3ef; color: #000; font-weight: 700; font-size: 13px;
+        padding: 8px 18px; border-radius: 999px;
+      }
+      .x-name { font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+      .x-handle { font-size: 13px; color: #71767b; margin-top: 2px; }
+      .x-bio { font-size: 14px; color: #e7e9ea; margin-top: 10px; line-height: 1.45; max-width: 620px; }
+      .x-bio a { color: #ff550e; text-decoration: none; }
+
+      /* Micro 32px DEX/Pump ticker test strip */
+      .ticker-strip {
+        margin-top: 14px;
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+        background: #0d0d0d; border: 1px solid #1d1d1d; border-radius: 12px; padding: 12px 16px;
+      }
+      .ticker-item { display: flex; align-items: center; gap: 10px; }
+      .tiny-32 { width: 32px; height: 32px; border-radius: 999px; border: 1px solid #262626; }
+      .tiny-24 { width: 24px; height: 24px; border-radius: 6px; border: 1px solid #262626; }
+
+      /* Pickers */
+      .controls {
+        display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px;
+      }
+      .pill {
+        background: #111; color: #ccc; border: 1px solid #262626;
+        padding: 8px 13px; border-radius: 8px; font-size: 12px; cursor: pointer;
+        transition: all 0.15s ease;
+      }
+      .pill:hover { border-color: #555; color: #fff; }
+      .pill.active { background: #ff4d00; border-color: #ff4d00; color: #fff; font-weight: 600; }
+
+      /* Asset Cards */
+      .grid-icons {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;
+      }
+      .grid-banners {
+        display: grid; grid-template-columns: 1fr; gap: 18px;
+      }
+      .card {
+        background: #0d0d0d; border: 1px solid #1e1e1e; border-radius: 12px; overflow: hidden;
+      }
+      .card-img-sq {
+        width: 100%; aspect-ratio: 1 / 1; background: #000; display: block; object-fit: contain;
+      }
+      .card-img-wide {
+        width: 100%; aspect-ratio: 3 / 1; background: #000; display: block; object-fit: cover;
+      }
+      .card-foot {
+        padding: 14px 16px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+        border-top: 1px solid #1a1a1a;
+      }
+      .card-title { font-weight: 700; font-size: 15px; }
+      .card-meta { font-size: 11px; color: #8c8b86; margin-top: 2px; }
+      .badge {
+        display: inline-block; font-size: 10px; padding: 2px 7px; border-radius: 4px;
+        background: rgba(255, 77, 0, 0.14); color: #ff550e; border: 1px solid rgba(255, 77, 0, 0.35);
+        margin-left: 6px; vertical-align: middle;
+      }
+      .btn-row { display: flex; gap: 8px; }
+      .btn {
+        display: inline-flex; align-items: center; gap: 6px;
+        background: #f4f3ef; color: #050505; text-decoration: none;
+        font-size: 12px; font-weight: 700; padding: 8px 13px; border-radius: 8px;
+        border: none; cursor: pointer;
+      }
+      .btn-ghost {
+        background: #171717; color: #ddd; border: 1px solid #2b2b2b;
+      }
+      .btn:hover { opacity: 0.9; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="topbar">
+        <div>
+          <div class="tag mono"><span class="dot"></span>ZAPLABS // TOKEN &amp; X BRAND KIT</div>
+          <h1>X Banner (1500×500) &amp; Flagship Icon</h1>
+          <div class="sub">Tap any icon + banner combo below to preview the real X crop and 32px token ticker legibility.</div>
+        </div>
+        <a class="btn btn-ghost mono" href="/brand.html">← Handle PFPs &amp; Demo Video</a>
+      </div>
+
+      <!-- LIVE X PROFILE MOCKUP -->
+      <div class="section-title mono">
+        <span>LIVE X PROFILE PREVIEW (EXACT 3:1 BANNER + AVATAR OVERLAP)</span>
+        <span id="combo-label">MONOLITH + Z-MONOLITH</span>
+      </div>
+
+      <div class="x-mock">
+        <div class="x-banner-box">
+          <img id="preview-banner" src="/brand/x-banner-monolith.png" alt="X Header Preview" />
+        </div>
+        <div class="x-body">
+          <div class="x-avatar-row">
+            <div class="x-avatar">
+              <img id="preview-icon" src="/brand/x-icon-monolith.png" alt="X Avatar Preview" />
+            </div>
+            <div class="x-follow">Follow</div>
+          </div>
+          <div class="x-name">ZapLabs</div>
+          <div class="x-handle">@zaplabsfun</div>
+          <div class="x-bio">
+            1-send native Meteora DLMM liquidity inside Pump.fun. zero wallet connect. non-custodial Pinocchio vault on Solana mainnet.
+            <br /><a href="https://www.zaplabs.fun">zaplabs.fun</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- 32px / 24px DEXSCREENER & PUMP.FUN FEED LEGIBILITY TEST -->
+      <div class="ticker-strip">
+        <div class="ticker-item">
+          <img id="tiny-32" class="tiny-32" src="/brand/x-icon-monolith.png" alt="32px preview" />
+          <div>
+            <div style="font-weight:700;font-size:13px;">ZapLabs <span class="mono" style="color:#8c8b86;font-weight:400;">$ZAP</span></div>
+            <div class="mono" style="font-size:11px;color:#00e58a;">32px Pump.fun / DexScreener circle</div>
+          </div>
+        </div>
+        <div class="ticker-item">
+          <img id="tiny-24" class="tiny-24" src="/brand/x-icon-monolith.png" alt="24px preview" />
+          <div class="mono" style="font-size:11px;color:#8c8b86;">24px Axiom / Phantom square</div>
+        </div>
+      </div>
+
+      <!-- INTERACTIVE SWITCHERS -->
+      <div class="controls mono">
+        <button class="pill active" onclick="setBanner('x-banner-monolith.png','MONOLITH EDITORIAL',this,'b')">Banner: Monolith Editorial</button>
+        <button class="pill" onclick="setBanner('x-banner-monolith-clean.png','MONOLITH PURE ART',this,'b')">Banner: Monolith Pure Art</button>
+        <button class="pill" onclick="setBanner('x-banner-wave.png','WAVE EDITORIAL',this,'b')">Banner: Wave Editorial</button>
+        <button class="pill" onclick="setBanner('x-banner-wave-clean.png','WAVE PURE ART',this,'b')">Banner: Wave Pure Art</button>
+      </div>
+      <div class="controls mono" style="margin-top:8px;">
+        <button class="pill active" onclick="setIcon('x-icon-monolith.png','Z-MONOLITH',this,'i')">Icon: Z-Monolith (Recommended)</button>
+        <button class="pill" onclick="setIcon('x-icon-prism.png','Z-PRISM GLASS',this,'i')">Icon: Z-Prism Glass</button>
+        <button class="pill" onclick="setIcon('x-icon-core.png','SINGULARITY CORE',this,'i')">Icon: Singularity Core</button>
+      </div>
+
+      <!-- FLAGSHIP ICONS (1000x1000 PNG) -->
+      <div class="section-title mono">
+        <span>FLAGSHIP X &amp; TOKEN ICONS (1000×1000 LOSSLESS PNG · CIRCLE-CROP SAFE)</span>
+      </div>
+      <div class="grid-icons">
+        <div class="card">
+          <img class="card-img-sq" src="/brand/x-icon-monolith.png" alt="Z-Monolith Icon" />
+          <div class="card-foot">
+            <div>
+              <div class="card-title">Z-Monolith <span class="badge mono">TOP PICK</span></div>
+              <div class="card-meta mono">1000×1000 PNG · Titanium &amp; crystal slash</div>
+            </div>
+            <a class="btn mono" href="/brand/x-icon-monolith.png" download="zaplabs-icon-monolith.png">Download</a>
+          </div>
+        </div>
+        <div class="card">
+          <img class="card-img-sq" src="/brand/x-icon-prism.png" alt="Z-Prism Icon" />
+          <div class="card-foot">
+            <div>
+              <div class="card-title">Z-Prism Glass</div>
+              <div class="card-meta mono">1000×1000 PNG · Blown glass + chrome orb</div>
+            </div>
+            <a class="btn mono" href="/brand/x-icon-prism.png" download="zaplabs-icon-prism.png">Download</a>
+          </div>
+        </div>
+        <div class="card">
+          <img class="card-img-sq" src="/brand/x-icon-core.png" alt="Singularity Core Icon" />
+          <div class="card-foot">
+            <div>
+              <div class="card-title">Singularity Core</div>
+              <div class="card-meta mono">1000×1000 PNG · Pure abstract parent mark</div>
+            </div>
+            <a class="btn mono" href="/brand/x-icon-core.png" download="zaplabs-icon-core.png">Download</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- 1500x500 X BANNERS -->
+      <div class="section-title mono">
+        <span>X HEADER BANNERS (EXACT 1500×500 LOSSLESS PNG · AVATAR SAFE-ZONE)</span>
+      </div>
+      <div class="grid-banners">
+        <div class="card">
+          <img class="card-img-wide" src="/brand/x-banner-monolith.png" alt="Monolith Editorial Banner" />
+          <div class="card-foot">
+            <div>
+              <div class="card-title">Monolith Editorial <span class="badge mono">TOP PICK</span></div>
+              <div class="card-meta mono">1500×500 PNG · DLMM obsidian columns + Swiss wordmark</div>
+            </div>
+            <a class="btn mono" href="/brand/x-banner-monolith.png" download="zaplabs-x-banner-monolith-1500x500.png">Download 1500×500</a>
+          </div>
+        </div>
+        <div class="card">
+          <img class="card-img-wide" src="/brand/x-banner-monolith-clean.png" alt="Monolith Pure Art Banner" />
+          <div class="card-foot">
+            <div>
+              <div class="card-title">Monolith Pure Art (Zero Text)</div>
+              <div class="card-meta mono">1500×500 PNG · Pure gallery obsidian sculpture</div>
+            </div>
+            <a class="btn mono" href="/brand/x-banner-monolith-clean.png" download="zaplabs-x-banner-monolith-clean-1500x500.png">Download 1500×500</a>
+          </div>
+        </div>
+        <div class="card">
+          <img class="card-img-wide" src="/brand/x-banner-wave.png" alt="Wave Editorial Banner" />
+          <div class="card-foot">
+            <div>
+              <div class="card-title">Liquid Wave Editorial</div>
+              <div class="card-meta mono">1500×500 PNG · Sweeping molten chrome orb + Swiss wordmark</div>
+            </div>
+            <a class="btn mono" href="/brand/x-banner-wave.png" download="zaplabs-x-banner-wave-1500x500.png">Download 1500×500</a>
+          </div>
+        </div>
+        <div class="card">
+          <img class="card-img-wide" src="/brand/x-banner-wave-clean.png" alt="Wave Pure Art Banner" />
+          <div class="card-foot">
+            <div>
+              <div class="card-title">Liquid Wave Pure Art (Zero Text)</div>
+              <div class="card-meta mono">1500×500 PNG · Pure gallery liquid sculpture</div>
+            </div>
+            <a class="btn mono" href="/brand/x-banner-wave-clean.png" download="zaplabs-x-banner-wave-clean-1500x500.png">Download 1500×500</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      let bName = "MONOLITH EDITORIAL", iName = "Z-MONOLITH";
+      function setBanner(file, label, btn, group) {
+        document.getElementById("preview-banner").src = "/brand/" + file;
+        bName = label;
+        updateBtns(btn, group);
+      }
+      function setIcon(file, label, btn, group) {
+        const src = "/brand/" + file;
+        document.getElementById("preview-icon").src = src;
+        document.getElementById("tiny-32").src = src;
+        document.getElementById("tiny-24").src = src;
+        iName = label;
+        updateBtns(btn, group);
+      }
+      function updateBtns(activeBtn, group) {
+        activeBtn.parentElement.querySelectorAll(".pill").forEach(b => b.classList.remove("active"));
+        activeBtn.classList.add("active");
+        document.getElementById("combo-label").textContent = bName + " + " + iName;
+      }
+    </script>
+  </body>
+</html>

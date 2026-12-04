@@ -176,12 +176,12 @@ export function SwissMonolith({
         <div className="max-w-5xl mx-auto px-5 h-14 flex items-center justify-between gap-4">
           <a href="#top" className="flex items-center gap-2.5 shrink-0">
             <img
-              src="/brand/zaplp.png"
-              alt="Pump-Zap-LP"
+              src="/brand/x-icon-monolith.png"
+              alt="ZapLabs"
               className={`w-7 h-7 rounded-full border ${border}`}
             />
             <span className="font-display font-bold text-sm tracking-tight uppercase">
-              PUMP-ZAP-LP
+              ZAPLABS
             </span>
           </a>
 
@@ -244,6 +244,32 @@ export function SwissMonolith({
               memecoin to one of our handles — we open an isolated 69-bin Meteora LP and bounce a
               tiny <span className="font-mono-tabular">~0.008 SOL</span> bookmark back to control it.
             </p>
+
+            {/* Official Token CA Strip */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => onCopy(PROTOCOL_GUARDRAILS.tokenMint, "Copied official CA")}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 border ${border} text-[11px] font-mono-tabular cursor-pointer transition-colors ${
+                  inkDark ? "bg-[#111111] hover:border-[#FF4D00]" : "bg-white hover:border-[#FF4D00]"
+                }`}
+                title="Click to copy official CA"
+              >
+                <span className="text-[#FF4D00] font-bold">CA</span>
+                <span className="hidden sm:inline">{PROTOCOL_GUARDRAILS.tokenMint}</span>
+                <span className="sm:hidden">{shortAddr(PROTOCOL_GUARDRAILS.tokenMint, 8, 8)}</span>
+                <Copy className="w-3 h-3 opacity-70" />
+              </button>
+              <a
+                href={`https://pump.fun/coin/${PROTOCOL_GUARDRAILS.tokenMint}`}
+                target="_blank"
+                rel="noreferrer"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 border ${border} text-[11px] font-mono-tabular font-bold uppercase hover:border-[#FF4D00] hover:text-[#FF4D00] transition-colors`}
+              >
+                <span>PUMP.FUN</span>
+                <ArrowUpRight className="w-3 h-3" />
+              </a>
+            </div>
           </div>
 
           {/* Crisp 3-Step Strip */}

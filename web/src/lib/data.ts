@@ -120,6 +120,7 @@ export const PROTOCOL_GUARDRAILS = {
   graduationGuardPct: "95%",
   vaultProgramId: "BFsp8HhY7QvnVm9kpCgvBeJ4VmGXhxCjzbehcq22NEws",
   vaultConfigPda: "9SQR22rk728iuWGdteeGsoFCSa51jQcYCGti9Z82zS8d",
+  tokenMint: "DL5ArTF4A4oMgXS2H5BQn8PBJGvUGeVy3gCjxKz5pump",
 };
 
 export interface PointsTierSpec {
