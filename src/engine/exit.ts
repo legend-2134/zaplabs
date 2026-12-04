@@ -570,6 +570,8 @@ export async function executeBookmarkFullExit(
       accruePositionTimePoints(db, position, {
         isFinalSettlement: true,
         txSignature: settleSig,
+        // Final time points on what was actually paid out, not entry value.
+        currentSolValue: Number(vaultRes.ownerSolReceivedLamports + extraRefundSolLamports) / 1e9,
       });
       schedulePointsSnapshotSync(db, config);
 
@@ -728,6 +730,8 @@ export async function executeBookmarkFullExit(
     accruePositionTimePoints(db, position, {
       isFinalSettlement: true,
       txSignature: payoutSig,
+      // Final time points on what was actually paid out, not entry value.
+      currentSolValue: Number(payoutMath.netUserPayoutLamports + extraRefundSolLamports) / 1e9,
     });
     schedulePointsSnapshotSync(db, config);
 
@@ -811,6 +815,8 @@ export async function executeAutomatedExit(
       accruePositionTimePoints(db, position, {
         isFinalSettlement: true,
         txSignature: settleSig,
+        // Final time points on what was actually paid out, not entry value.
+        currentSolValue: Number(vaultRes.ownerSolReceivedLamports) / 1e9,
       });
       schedulePointsSnapshotSync(db, config);
       if (trigger.payoutType === "AUTO_TAKE_PROFIT") {
@@ -922,6 +928,8 @@ export async function executeAutomatedExit(
     accruePositionTimePoints(db, position, {
       isFinalSettlement: true,
       txSignature: payoutSig,
+      // Final time points on what was actually paid out, not entry value.
+      currentSolValue: Number(payoutMath.netUserPayoutLamports) / 1e9,
     });
     schedulePointsSnapshotSync(db, config);
     if (trigger.payoutType === "AUTO_TAKE_PROFIT") {
