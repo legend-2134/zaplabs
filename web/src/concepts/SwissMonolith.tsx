@@ -1,14 +1,30 @@
-import { useEffect, useState } from "react";
-import { ArrowUpRight, ChevronDown, Copy, Loader2, Moon, RefreshCw, Search, Sun } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  Copy,
+  Download,
+  Flame,
+  Loader2,
+  RefreshCw,
+  Search,
+  Sparkles,
+  X,
+  Zap,
+} from "lucide-react";
 import { MeteoraBinChart } from "../components/MeteoraBinChart";
 import {
   PROTOCOL_GUARDRAILS,
   STRATEGIES,
   VERIFIED_MAINNET_PROOFS,
-  ZAP_POINTS_SEASON_01,
   shortAddr,
   type StrategyId,
 } from "../lib/data";
+import {
+  downloadFlexCard,
+  renderFlexCardDataUrl,
+  type FlexCardSpec,
+} from "../lib/flexCard";
 
 interface SwissMonolithProps {
   selectedStrategy: StrategyId;
@@ -18,43 +34,65 @@ interface SwissMonolithProps {
 
 const COMPACT_FAQS = [
   {
-    q: "Why do I get ~0.008 SOL of my coin bounced right back?",
-    a: "Custom LP tokens break inside the Pump.fun mobile app. That tiny slice of your own coin is your Boomerang Bookmark — matched by raw token count (works even after a 50x pump or -99% dump). Tap 50% Send to claim SOL fees, or Max Send to exit 100% to SOL.",
+    q: "Why does ~0.008 SOL of my coin bounce straight back?",
+    a: "Custom LP receipt tokens break inside the Pump.fun mobile app. That tiny slice of your own coin is your live LP remote control — matched by exact raw token count (works even after a 50x pump or -99% dump). Tap 50% Send to claim SOL swap fees, or Max Send to close everything back to SOL.",
   },
   {
-    q: "What if I accidentally sell my bookmark?",
-    a: "You're never stuck. Send 0.001 SOL (anything between 0.0005 and 0.01 SOL) from the exact same wallet to your strategy handle to trigger the escape-hatch full exit to SOL.",
+    q: "Am I trusting a shared hot wallet with my LP?",
+    a: "No. Every position opens inside your own deterministic per-owner Pinocchio Vault PDA on Solana mainnet (BFsp8HhY...NEws) with whitelisted Meteora DLMM CPIs, hard-capped fees in bytecode, and 0%-fee permissionless owner self-exit anytime.",
   },
   {
-    q: "What if my coin doesn't have a Meteora pool yet?",
-    a: "Deposits of 0.50 SOL or more automatically deploy a new 100-bps Meteora DLMM pool (SPL & Token-2022 supported), open your 69-bin LP, and award a +1,000 Zap Points Pool Pioneer bonus.",
+    q: "What if I accidentally sell my bookmark slice?",
+    a: "You're never stuck. Send 0.001 SOL (anything between 0.0005 and 0.01 SOL) from the exact same wallet to your strategy handle to trigger the escape-hatch full exit back to SOL.",
   },
   {
-    q: "What are the minimums, fees, and safety guards?",
-    a: "Minimum 0.25 SOL per zap (0.50 SOL if auto-deploying a brand-new pool) with no max cap. 0.5% entry / 1.0% exit fee, ~0.057 SOL Meteora rent refunded on close, isolated PositionV2 per deposit, and an automatic 95% Pump.fun graduation exit guard.",
+    q: "What if my coin doesn't have a Meteora DLMM pool yet?",
+    a: "Deposits of 0.50 SOL or more automatically deploy a fresh 100-bps Meteora DLMM pool (SPL & Token-2022 supported) and open your 69-bin LP in one send. Minimum 0.25 SOL on existing pools, no max cap.",
   },
 ];
 
 function getSimpleNote(strategy: StrategyId, shiftPct: number): string {
   if (Math.abs(shiftPct) <= 5) {
-    return "In active range — earning dynamic Meteora SOL swap fees on every candle.";
+    return "In active range — printing dynamic Meteora SOL swap fees on every candle.";
   }
   if (strategy === "UPONLY") {
-    if (shiftPct >= 145) return "Top hit — 100% converted to SOL, auto-closed, +500 Auto-TP Zap Points.";
-    if (shiftPct > 5) return `Scaling out into SOL (+${shiftPct}%) with heavier token weight saved for higher prices.`;
+    if (shiftPct >= 145) return "Top cleared — 100% scaled out to SOL and auto-closed back to your wallet.";
+    if (shiftPct > 5) return `Scaling out into green candles (+${shiftPct}%) with heavier token weight saved for higher prices.`;
     return `Price dipped (${shiftPct}%) — zero entry dump and zero impermanent loss while waiting for bounce.`;
   }
   if (strategy === "WICK") {
     if (shiftPct <= -55) return "Deep -55% buy-wall filled — captured peak 5%–10% panic volatility fees.";
     if (shiftPct < -5) return `Catching red wick (${shiftPct}%) — dynamic volatility fees ramping up on panic sells.`;
-    if (shiftPct >= 35) return "V-bounce top cleared — 100% SOL auto-cashed back to your Pump.fun wallet.";
+    if (shiftPct >= 35) return "V-bounce top cleared — 100% SOL auto-settled back to your Pump.fun wallet.";
     return `Rebounding (+${shiftPct}%) — selling into green candles while farming bounce fees.`;
   }
-  if (shiftPct >= 90) return "Range filled (+90%) — auto-cashed out to 100% pure SOL + rent refund.";
-  if (shiftPct <= -45) return "Lower bound (-45%) — 100% coin holding dip; tap Max anytime to exit to SOL.";
+  if (shiftPct >= 90) return "Range filled (+90%) — auto-cashed out to 100% SOL + reclaimed rent.";
+  if (shiftPct <= -45) return "Lower bound (-45%) — holding dip; tap Max anytime to close to SOL.";
   return shiftPct > 0
     ? `Trending up (+${shiftPct}%) — steadily converting into SOL + swap fees.`
     : `Chopping down (${shiftPct}%) — buying the dip with your 20% SOL cushion while farming fees.`;
+}
+
+interface ScannedPool {
+  hasDlmmPool: boolean;
+  canAutoDeploy: boolean;
+  tokenMint: string;
+  tokenSymbol: string;
+  tokenName: string;
+  tokenImage: string | null;
+  priceUsd: number | null;
+  priceChange24h: number | null;
+  marketCapUsd: number | null;
+  poolAddress: string | null;
+  poolName: string | null;
+  binStep: number;
+  baseFeePct: number;
+  dynamicFeePct: number;
+  tvlUsd: number;
+  volume24hUsd: number;
+  fees24hUsd: number;
+  dailyYieldPct: number;
+  apr24hPct: number;
 }
 
 interface LiveVaultPosition {
@@ -81,42 +119,135 @@ interface LiveVaultPosition {
   lastUpdatedAt: number | null;
 }
 
-interface WalletPointsResult {
-  season: string;
-  rank: number | null;
-  totalPoints: number;
-  entryPoints: number;
-  timePoints: number;
-  feePoints: number;
-  bonusPoints: number;
-  eventCount: number;
-  tier: { code: string; name: string; perk: string };
-}
-
 interface WalletLookupResult {
   wallet: string;
   vaultProgramId: string;
-  points?: WalletPointsResult;
   openCount: number;
   positions: LiveVaultPosition[];
   fetchedAt: string;
 }
+
+interface FeedTx {
+  signature: string;
+  blockTime: number | null;
+}
+
+function fmtUsd(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v) || v <= 0) return "$0";
+  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
+  return `$${v.toFixed(2)}`;
+}
+
+function fmtAgo(blockTime: number | null): string {
+  if (!blockTime) return "confirmed";
+  const sec = Math.max(0, Math.floor(Date.now() / 1000 - blockTime));
+  if (sec < 60) return `${sec}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+}
+
+// Concentration factor per strategy shape relative to pool-wide average TVL yield
+const STRATEGY_YIELD_FACTOR: Record<StrategyId, number> = {
+  BALANCED: 1.0,
+  UPONLY: 0.85,
+  WICK: 1.35,
+};
 
 export function SwissMonolith({
   selectedStrategy,
   onSelectStrategy,
   onCopy,
 }: SwissMonolithProps) {
-  const [inkDark, setInkDark] = useState(false);
   const [priceShift, setPriceShift] = useState<number>(0);
-  const [sampleSol, setSampleSol] = useState<number>(1.0);
   const [openFaq, setOpenFaq] = useState<number>(0);
 
-  // Live On-Chain Wallet Position Tracker (reads Pinocchio Vault PDAs directly from Solana)
+  // Live Mainnet Vault Pulse Feed
+  const [feedTxs, setFeedTxs] = useState<FeedTx[]>([]);
+
+  // Live Meteora Coin Fee Scanner
+  const [scanInput, setScanInput] = useState<string>("");
+  const [scanSol, setScanSol] = useState<number>(5);
+  const [scanLoading, setScanLoading] = useState<boolean>(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [hotPools, setHotPools] = useState<ScannedPool[]>([]);
+  const [activePool, setActivePool] = useState<ScannedPool | null>(null);
+  const [solPriceUsd, setSolPriceUsd] = useState<number>(150);
+
+  // Live On-Chain Wallet Tracker
   const [walletInput, setWalletInput] = useState<string>("");
   const [lookupLoading, setLookupLoading] = useState<boolean>(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupData, setLookupData] = useState<WalletLookupResult | null>(null);
+
+  // Flex Card Preview Modal
+  const [flexModal, setFlexModal] = useState<{
+    dataUrl: string;
+    spec: FlexCardSpec;
+  } | null>(null);
+  const [flexGenerating, setFlexGenerating] = useState<boolean>(false);
+
+  const activeMeta = STRATEGIES[selectedStrategy];
+
+  // Fetch initial Hot Meteora DLMM pools + Live Mainnet Vault Feed on mount
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch("/api/scan");
+        if (res.ok) {
+          const d = (await res.json()) as {
+            solPriceUsd?: number;
+            hotPools?: ScannedPool[];
+          };
+          if (d.solPriceUsd) setSolPriceUsd(d.solPriceUsd);
+          if (d.hotPools && d.hotPools.length > 0) {
+            setHotPools(d.hotPools);
+            setActivePool((prev) => prev ?? d.hotPools![0]);
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+
+    void (async () => {
+      try {
+        const res = await fetch("/api/feed");
+        if (res.ok) {
+          const d = (await res.json()) as { recentTxs?: FeedTx[] };
+          if (d.recentTxs) setFeedTxs(d.recentTxs);
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+  }, []);
+
+  const runCoinScan = async (rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (!q) return;
+    setScanLoading(true);
+    setScanError(null);
+    try {
+      const res = await fetch(`/api/scan?query=${encodeURIComponent(q)}`);
+      const json = (await res.json()) as {
+        solPriceUsd?: number;
+        pool?: ScannedPool;
+        error?: string;
+      };
+      if (!res.ok || !json.pool) {
+        throw new Error(json.error || `Token scan failed (${res.status})`);
+      }
+      if (json.solPriceUsd) setSolPriceUsd(json.solPriceUsd);
+      setActivePool(json.pool);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : "Could not scan coin");
+    } finally {
+      setScanLoading(false);
+    }
+  };
 
   const runWalletLookup = async (rawAddress: string) => {
     const addr = rawAddress.trim();
@@ -150,167 +281,718 @@ export function SwissMonolith({
     }
   }, []);
 
-  const border = inkDark ? "border-white/12" : "border-black/12";
-  const muted = inkDark ? "text-neutral-400" : "text-neutral-600";
-  const subtle = inkDark ? "text-neutral-500" : "text-neutral-500";
-  const surface = inkDark ? "bg-[#090909] text-[#F4F3EF]" : "bg-[#F4F3EF] text-[#111111]";
-  const altBg = inkDark ? "bg-[#111111]" : "bg-[#EAE8E1]";
-  const activeMeta = STRATEGIES[selectedStrategy];
+  // Computed live SOL fee estimate for scanned coin + chosen SOL size + strategy
+  const scanEstimate = useMemo(() => {
+    if (!activePool || !activePool.hasDlmmPool) return null;
+    const factor = STRATEGY_YIELD_FACTOR[selectedStrategy];
+    const effectiveDailyPct = Math.min(95, activePool.dailyYieldPct * factor);
+    const est24hSol = scanSol * (effectiveDailyPct / 100);
+    const est7dSol = est24hSol * 7;
+    const est24hUsd = est24hSol * solPriceUsd;
+    const estApr = effectiveDailyPct * 365;
+    return {
+      effectiveDailyPct,
+      est24hSol,
+      est7dSol,
+      est24hUsd,
+      estApr,
+    };
+  }, [activePool, scanSol, selectedStrategy, solPriceUsd]);
 
-  // Clean 24h single-zap points preview for the selected SOL size
-  const est24hPoints = (id: StrategyId) => {
-    const mult = STRATEGIES[id].pointsMultiplier * ZAP_POINTS_SEASON_01.genesisMultiplier;
-    const entry = sampleSol * ZAP_POINTS_SEASON_01.entryPointsPerSol * mult;
-    const hold24h = sampleSol * 24 * ZAP_POINTS_SEASON_01.timeInRangePointsPerSolPerHour * mult;
-    return Math.round(entry + hold24h);
+  const openScannerFlexCard = async () => {
+    if (!activePool || !scanEstimate) return;
+    setFlexGenerating(true);
+    try {
+      const spec: FlexCardSpec = {
+        mode: "SIMULATOR",
+        tokenSymbol: activePool.tokenSymbol,
+        tokenName: activePool.tokenName,
+        strategyId: selectedStrategy,
+        headlineValue: `+${scanEstimate.est24hSol.toFixed(scanEstimate.est24hSol >= 1 ? 2 : 3)} SOL`,
+        headlineLabel: "EST. 24H METEORA SOL SWAP FEES",
+        subHighlight: `${scanSol} SOL ZAP  ·  ${scanEstimate.effectiveDailyPct.toFixed(2)}% / DAY  ·  ${Math.round(scanEstimate.estApr).toLocaleString()}% APR`,
+        stats: [
+          {
+            label: "24H POOL FEES",
+            value: fmtUsd(activePool.fees24hUsd),
+            accent: "green",
+          },
+          {
+            label: "7D PROJECTION",
+            value: `+${scanEstimate.est7dSol.toFixed(2)} SOL`,
+            accent: "orange",
+          },
+          {
+            label: "METEORA BIN STEP",
+            value: `${activePool.binStep} BPS`,
+            accent: "white",
+          },
+        ],
+        footerLeft: `METEORA DLMM · ${activePool.poolName || activePool.tokenSymbol + "-SOL"}`,
+      };
+      const dataUrl = await renderFlexCardDataUrl(spec);
+      setFlexModal({ dataUrl, spec });
+    } finally {
+      setFlexGenerating(false);
+    }
+  };
+
+  const openPositionFlexCard = async (pos: LiveVaultPosition) => {
+    setFlexGenerating(true);
+    try {
+      const totalSol = pos.claimedFeeSol + pos.pendingFeeSol;
+      const spec: FlexCardSpec = {
+        mode: "LIVE_POSITION",
+        tokenSymbol: pos.tokenSymbol,
+        tokenName: pos.tokenName,
+        strategyId: pos.strategyId,
+        headlineValue: `+${totalSol.toFixed(4)} SOL`,
+        headlineLabel: "LIVE ON-CHAIN SOL FEES FARMED",
+        subHighlight: `${pos.rangeStatus.replace("_", " ")}  ·  ${pos.apr24h != null ? `${pos.apr24h.toFixed(0)}% LIVE 24H APR` : "METEORA DLMM ACTIVE"}`,
+        stats: [
+          {
+            label: "CLAIMED FEES",
+            value: `${pos.claimedFeeSol.toFixed(4)} SOL`,
+            accent: "green",
+          },
+          {
+            label: "PENDING FEES",
+            value: `${pos.pendingFeeSol.toFixed(4)} SOL`,
+            accent: "orange",
+          },
+          {
+            label: "BIN RANGE",
+            value:
+              pos.lowerBinId != null && pos.upperBinId != null
+                ? `${pos.upperBinId - pos.lowerBinId + 1} BINS`
+                : "69 BINS",
+            accent: "white",
+          },
+        ],
+        footerLeft: `PINOCCHIO VAULT PDA · ${shortAddr(pos.vaultPda, 6, 6)}`,
+      };
+      const dataUrl = await renderFlexCardDataUrl(spec);
+      setFlexModal({ dataUrl, spec });
+    } finally {
+      setFlexGenerating(false);
+    }
   };
 
   return (
-    <div className={`min-h-screen transition-colors duration-200 ${surface}`}>
-      {/* Minimal Sticky Header */}
-      <header
-        className={`sticky top-0 z-40 border-b ${border} backdrop-blur-md ${
-          inkDark ? "bg-[#090909]/92" : "bg-[#F4F3EF]/92"
-        }`}
-      >
-        <div className="max-w-5xl mx-auto px-5 h-14 flex items-center justify-between gap-4">
+    <div className="min-h-screen bg-[#040405] text-[#F4F3EF] relative overflow-x-hidden">
+      {/* FLEX CARD MODAL */}
+      {flexModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setFlexModal(null)}
+        >
+          <div
+            className="w-full max-w-3xl bg-[#0B0B0D] border border-white/15 rounded-2xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-mono-tabular uppercase tracking-wider">
+                <span className="w-2 h-2 rounded-full bg-[#00E58A]" />
+                <span className="font-bold">ZAPLABS FLEX CARD</span>
+                <span className="text-neutral-500">· 1200×675 PNG</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFlexModal(null)}
+                className="p-1.5 text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 bg-black">
+              <img
+                src={flexModal.dataUrl}
+                alt="ZapLabs Flex Card"
+                className="w-full aspect-video rounded-lg border border-white/10 block"
+              />
+            </div>
+            <div className="px-5 py-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs font-mono-tabular text-neutral-400">
+                Save PNG &amp; drop straight into your X post.
+              </div>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void downloadFlexCard(flexModal.spec)}
+                  className="px-4 py-2 rounded-lg bg-[#FF4D00] hover:bg-[#ff6521] text-white text-xs font-mono-tabular font-bold uppercase inline-flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download PNG</span>
+                </button>
+                <a
+                  href={`https://x.com/intent/tweet?text=${encodeURIComponent(
+                    flexModal.spec.mode === "SIMULATOR"
+                      ? `$${flexModal.spec.tokenSymbol} is printing ${flexModal.spec.headlineValue} in 24h Meteora swap fees via ${STRATEGIES[flexModal.spec.strategyId].handle} inside Pump.fun (zero wallet connect)\n\ncheck your coin -> https://www.zaplabs.fun`
+                      : `farming ${flexModal.spec.headlineValue} live on $${flexModal.spec.tokenSymbol} via ${STRATEGIES[flexModal.spec.strategyId].handle} straight inside Pump.fun\n\nhttps://www.zaplabs.fun`
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-4 py-2 rounded-lg bg-white text-black hover:bg-neutral-200 text-xs font-mono-tabular font-bold uppercase inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <span>Post on X</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LIVE MAINNET PULSE TAPE */}
+      <div className="border-b border-white/8 bg-[#08080A] text-[11px] font-mono-tabular">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-9 flex items-center justify-between gap-4 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="inline-flex items-center gap-1.5 text-[#00E58A] font-bold">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#00E58A] animate-pulse" />
+              MAINNET VAULT LIVE
+            </span>
+            <span className="text-neutral-600">|</span>
+            <button
+              type="button"
+              onClick={() => onCopy(PROTOCOL_GUARDRAILS.tokenMint, "Copied official CA")}
+              className="inline-flex items-center gap-1.5 text-neutral-300 hover:text-[#FF550E] transition-colors cursor-pointer"
+            >
+              <span className="text-[#FF550E] font-bold">CA</span>
+              <span>{shortAddr(PROTOCOL_GUARDRAILS.tokenMint, 6, 6)}</span>
+              <Copy className="w-3 h-3 opacity-60" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0 text-neutral-400">
+            {feedTxs.length > 0 ? (
+              <>
+                <span className="text-neutral-500 hidden md:inline">RECENT VAULT TXS:</span>
+                {feedTxs.slice(0, 3).map((tx) => (
+                  <a
+                    key={tx.signature}
+                    href={`https://solscan.io/tx/${tx.signature}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-neutral-300 hover:text-[#00E58A] transition-colors"
+                  >
+                    <span>{tx.signature.slice(0, 6)}…</span>
+                    <span className="text-neutral-500">{fmtAgo(tx.blockTime)}</span>
+                    <ArrowUpRight className="w-2.5 h-2.5" />
+                  </a>
+                ))}
+              </>
+            ) : (
+              <a
+                href={`https://solscan.io/account/${PROTOCOL_GUARDRAILS.vaultProgramId}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 hover:text-[#FF550E]"
+              >
+                <span>PROGRAM {shortAddr(PROTOCOL_GUARDRAILS.vaultProgramId, 5, 5)}</span>
+                <ArrowUpRight className="w-3 h-3" />
+              </a>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* STICKY OBSIDIAN GLASS HEADER */}
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#050506]/85 backdrop-blur-xl">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <a href="#top" className="flex items-center gap-2.5 shrink-0">
             <img
               src="/brand/x-icon-monolith.png"
               alt="ZapLabs"
-              className={`w-7 h-7 rounded-full border ${border}`}
+              className="w-8 h-8 rounded-lg border border-white/15 bg-black"
             />
-            <span className="font-display font-bold text-sm tracking-tight uppercase">
+            <span className="font-display font-bold text-base tracking-tight uppercase">
               ZAPLABS
             </span>
           </a>
 
-          <nav className="hidden sm:flex items-center gap-6 text-[11px] font-mono-tabular uppercase tracking-wider">
-            <a href="#track" className={`${muted} hover:text-[#FF4D00] transition-colors`}>
+          <nav className="hidden md:flex items-center gap-7 text-[11px] font-mono-tabular uppercase tracking-wider text-neutral-400">
+            <a href="#scanner" className="text-[#00E58A] font-bold hover:opacity-80">
+              Fee Scanner
+            </a>
+            <a href="#track" className="hover:text-white transition-colors">
               Track LP
             </a>
-            <a href="#handles" className={`${muted} hover:text-[#FF4D00] transition-colors`}>
-              Handles
+            <a href="#handles" className="hover:text-white transition-colors">
+              Strategies
             </a>
-            <a href="#points" className="text-[#FF4D00] font-bold hover:opacity-80">
-              Points (2x)
-            </a>
-            <a href="#faq" className={`${muted} hover:text-[#FF4D00] transition-colors`}>
+            <a href="#faq" className="hover:text-white transition-colors">
               FAQ
+            </a>
+            <a
+              href="https://github.com/legend-2134/zaplabs"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 hover:text-white transition-colors"
+            >
+              <span>GitHub</span>
+              <ArrowUpRight className="w-3 h-3" />
             </a>
           </nav>
 
           <div className="flex items-center gap-2">
+            <a
+              href={`https://pump.fun/coin/${PROTOCOL_GUARDRAILS.tokenMint}`}
+              target="_blank"
+              rel="noreferrer"
+              className="hidden sm:inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-white/12 bg-white/[0.03] hover:border-[#FF4D00] text-[11px] font-mono-tabular font-bold uppercase transition-colors"
+            >
+              <span>PUMP.FUN</span>
+              <ArrowUpRight className="w-3 h-3" />
+            </a>
             <button
               type="button"
               onClick={() => onCopy(activeMeta.handle, `Copied ${activeMeta.handle}`)}
-              className="px-2.5 py-1.5 text-[10px] font-mono-tabular uppercase font-bold bg-[#FF4D00] text-white hover:bg-[#ff6521] transition-colors inline-flex items-center gap-1 cursor-pointer"
+              className="px-3.5 py-2 rounded-lg text-[11px] font-mono-tabular uppercase font-bold bg-[#FF4D00] text-white hover:bg-[#ff6521] transition-colors inline-flex items-center gap-1.5 cursor-pointer shadow-[0_0_24px_rgba(255,77,0,0.35)]"
             >
-              <Copy className="w-2.5 h-2.5" />
+              <Copy className="w-3 h-3" />
               <span>{activeMeta.handle}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setInkDark((v) => !v)}
-              className={`p-1.5 border cursor-pointer ${border}`}
-              title="Toggle Bone / Ink"
-            >
-              {inkDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             </button>
           </div>
         </div>
       </header>
 
-      <main id="top" className="max-w-5xl mx-auto px-5">
-        {/* HERO + 3-STEP EXPLAINER */}
-        <section className={`py-12 sm:py-16 border-b ${border} space-y-10`}>
-          <div className="max-w-2xl space-y-5">
-            <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono-tabular uppercase tracking-widest">
-              <span className="px-2 py-0.5 bg-[#FF4D00] text-white font-bold">
-                SEASON 01 · 2.0X ZAP POINTS
+      {/* OBSIDIAN CINEMA HERO */}
+      <section id="top" className="relative border-b border-white/10 overflow-hidden">
+        {/* Seamless looping Veo 3.1 crystal obsidian monolith background */}
+        <div className="absolute inset-0 pointer-events-none select-none overflow-hidden">
+          <video
+            autoPlay
+            loop
+            muted
+            playsInline
+            poster="/brand/x-banner-monolith-clean.png"
+            className="w-full h-full object-cover object-right opacity-55 scale-105"
+          >
+            <source src="/brand/hero-monolith-loop.mp4" type="video/mp4" />
+          </video>
+          <div className="absolute inset-0 bg-gradient-to-r from-[#040405] via-[#040405]/85 to-[#040405]/25" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#040405] via-transparent to-[#040405]/60" />
+        </div>
+
+        <div className="relative max-w-6xl mx-auto px-4 sm:px-6 py-14 sm:py-20 space-y-12">
+          <div className="max-w-2xl space-y-6">
+            <div className="inline-flex flex-wrap items-center gap-2.5 text-[11px] font-mono-tabular uppercase tracking-widest">
+              <span className="px-2.5 py-1 rounded bg-[#FF4D00]/15 border border-[#FF4D00]/45 text-[#FF6521] font-bold">
+                1-SEND METEORA DLMM
               </span>
-              <span className={muted}>ZERO WALLET CONNECT · SOLANA MAINNET</span>
+              <span className="text-neutral-400">ZERO WALLET CONNECT · PUMP.FUN NATIVE</span>
             </div>
 
-            <h1 className="font-display text-4xl sm:text-6xl font-bold tracking-[-0.04em] leading-[0.96]">
+            <h1 className="font-display text-4xl sm:text-6xl lg:text-[66px] font-bold tracking-[-0.035em] leading-[0.95]">
               Send a coin on Pump.fun.
               <br />
-              <span className="text-[#FF4D00]">Farm Meteora SOL fees.</span>
+              <span className="text-[#FF550E]">Print Meteora SOL fees.</span>
             </h1>
 
-            <p className={`text-sm sm:text-base leading-relaxed ${muted}`}>
+            <p className="text-sm sm:text-base text-neutral-300/85 leading-relaxed max-w-xl">
               No dApp browser, no Phantom connect, no bin math. Send{" "}
-              <strong className={inkDark ? "text-white" : "text-black"}>0.25+ SOL</strong> of any
-              memecoin to one of our handles — we open an isolated 69-bin Meteora LP and bounce a
-              tiny <span className="font-mono-tabular">~0.008 SOL</span> bookmark back to control it.
+              <strong className="text-white">0.25+ SOL</strong> of any graduated coin to{" "}
+              <span className="font-mono-tabular text-[#FF6521]">@zaplp</span>,{" "}
+              <span className="font-mono-tabular text-[#FF982A]">@uponlylp</span>, or{" "}
+              <span className="font-mono-tabular text-[#00E58A]">@wicklp</span> — we open an
+              isolated 69-bin Meteora LP in your own on-chain Pinocchio vault and bounce a tiny{" "}
+              <span className="font-mono-tabular text-white">~0.008 SOL</span> bookmark back to
+              control it.
             </p>
 
-            {/* Official Token CA Strip */}
-            <div className="flex flex-wrap items-center gap-2 pt-1">
+            {/* Primary Action + Official CA Bar */}
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <a
+                href="#scanner"
+                className="px-5 py-3 rounded-lg bg-[#FF4D00] hover:bg-[#ff6521] text-white text-xs font-mono-tabular font-bold uppercase tracking-wider inline-flex items-center gap-2 shadow-[0_0_30px_rgba(255,77,0,0.4)] transition-all"
+              >
+                <Flame className="w-4 h-4" />
+                <span>Scan Any Coin's SOL Fees</span>
+              </a>
               <button
                 type="button"
                 onClick={() => onCopy(PROTOCOL_GUARDRAILS.tokenMint, "Copied official CA")}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 border ${border} text-[11px] font-mono-tabular cursor-pointer transition-colors ${
-                  inkDark ? "bg-[#111111] hover:border-[#FF4D00]" : "bg-white hover:border-[#FF4D00]"
-                }`}
-                title="Click to copy official CA"
+                className="px-4 py-3 rounded-lg bg-black/75 border border-white/15 hover:border-[#FF550E] text-xs font-mono-tabular inline-flex items-center gap-2 cursor-pointer backdrop-blur-md transition-colors"
               >
-                <span className="text-[#FF4D00] font-bold">CA</span>
-                <span className="hidden sm:inline">{PROTOCOL_GUARDRAILS.tokenMint}</span>
-                <span className="sm:hidden">{shortAddr(PROTOCOL_GUARDRAILS.tokenMint, 8, 8)}</span>
-                <Copy className="w-3 h-3 opacity-70" />
+                <span className="text-[#FF550E] font-bold">CA</span>
+                <span className="hidden sm:inline text-neutral-200">
+                  {PROTOCOL_GUARDRAILS.tokenMint}
+                </span>
+                <span className="sm:hidden text-neutral-200">
+                  {shortAddr(PROTOCOL_GUARDRAILS.tokenMint, 8, 8)}
+                </span>
+                <Copy className="w-3.5 h-3.5 text-neutral-400" />
               </button>
-              <a
-                href={`https://pump.fun/coin/${PROTOCOL_GUARDRAILS.tokenMint}`}
-                target="_blank"
-                rel="noreferrer"
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 border ${border} text-[11px] font-mono-tabular font-bold uppercase hover:border-[#FF4D00] hover:text-[#FF4D00] transition-colors`}
-              >
-                <span>PUMP.FUN</span>
-                <ArrowUpRight className="w-3 h-3" />
-              </a>
             </div>
           </div>
 
-          {/* Crisp 3-Step Strip */}
-          <div className={`grid grid-cols-1 md:grid-cols-3 border ${border} divide-y md:divide-y-0 md:divide-x ${border}`}>
+          {/* 3-Step Obsidian Glass Flow Strip */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {[
               {
                 n: "01",
-                title: "Send coin in Pump.fun",
-                body: "Tap Send on any coin and pick @zaplp, @uponlylp, or @wicklp (0.25+ SOL). Missing pools auto-deploy.",
+                accent: "text-[#FF550E]",
+                title: "Send coin inside Pump.fun",
+                body: "Tap Send on any graduated coin to @zaplp, @uponlylp, or @wicklp (0.25+ SOL). Missing DLMM pools auto-deploy at 0.50+ SOL.",
               },
               {
                 n: "02",
-                title: "Keep your bookmark",
-                body: "~0.008 SOL of your coin bounces straight back. That tiny slice is your live LP remote control.",
+                accent: "text-white",
+                title: "Keep your tiny bookmark",
+                body: "~0.008 SOL of your coin bounces straight back to your wallet. That slice is your zero-UI remote control (50x / -99% safe).",
               },
               {
                 n: "03",
+                accent: "text-[#00E58A]",
                 title: "50% claim · Max exit",
-                body: "Send 50% back to claim SOL swap fees (bookmark bounces back). Send Max to close 100% and withdraw.",
+                body: "Tap 50% Send back anytime to beam 100% of your SOL swap fees straight to your wallet. Tap Max to close & pull everything out.",
               },
             ].map((step) => (
-              <div key={step.n} className="p-5 sm:p-6 space-y-2">
-                <div className="text-[11px] font-mono-tabular font-bold text-[#FF4D00]">
+              <div
+                key={step.n}
+                className="p-5 sm:p-6 rounded-xl bg-[#0A0A0C]/85 border border-white/10 backdrop-blur-md space-y-2"
+              >
+                <div className={`text-[11px] font-mono-tabular font-bold ${step.accent}`}>
                   STEP {step.n}
                 </div>
                 <div className="font-display font-bold text-lg tracking-tight">{step.title}</div>
-                <p className={`text-xs sm:text-sm leading-relaxed ${muted}`}>{step.body}</p>
+                <p className="text-xs sm:text-sm leading-relaxed text-neutral-400">{step.body}</p>
               </div>
             ))}
           </div>
+        </div>
+      </section>
+
+      <main className="max-w-6xl mx-auto px-4 sm:px-6">
+        {/* LIVE MEMECOIN METEORA FEE SCANNER + FLEX CARD GENERATOR */}
+        <section id="scanner" className="py-14 border-b border-white/10 scroll-mt-16 space-y-6">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-2 text-[11px] font-mono-tabular uppercase tracking-widest text-[#00E58A] font-bold">
+                <Zap className="w-3.5 h-3.5" />
+                <span>LIVE METEORA DLMM FEE SCANNER</span>
+              </div>
+              <h2 className="font-display text-2xl sm:text-4xl font-bold tracking-tight">
+                See what your bag prints in SOL fees.
+              </h2>
+              <p className="text-xs sm:text-sm text-neutral-400 max-w-xl">
+                Paste any Solana / Pump.fun CA or tap a live pool below — real 24h Meteora DLMM
+                volume &amp; fee yields, plus instant shareable Flex Cards.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runCoinScan(scanInput);
+              }}
+              className="flex items-stretch rounded-xl border border-white/15 bg-[#0B0B0D] focus-within:border-[#FF550E] w-full lg:w-[460px] overflow-hidden transition-colors"
+            >
+              <div className="pl-3.5 flex items-center text-neutral-500">
+                <Search className="w-4 h-4" />
+              </div>
+              <input
+                type="text"
+                value={scanInput}
+                onChange={(e) => setScanInput(e.target.value)}
+                placeholder="Paste any Solana CA or symbol (e.g. Fartcoin)..."
+                spellCheck={false}
+                className="flex-1 px-3 py-3 text-xs font-mono-tabular bg-transparent outline-none min-w-0 text-white placeholder:text-neutral-500"
+              />
+              <button
+                type="submit"
+                disabled={scanLoading}
+                className="px-5 text-[11px] font-mono-tabular font-bold uppercase bg-[#FF4D00] text-white hover:bg-[#ff6521] disabled:opacity-60 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1.5"
+              >
+                {scanLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "SCAN"}
+              </button>
+            </form>
+          </div>
+
+          {/* Live Hot Meteora Fee Printers Quick Pills */}
+          {hotPools.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-mono-tabular uppercase tracking-widest text-neutral-500 mr-1">
+                LIVE HOT POOLS:
+              </span>
+              {hotPools.map((hp) => {
+                const isSelected = activePool?.tokenMint === hp.tokenMint;
+                return (
+                  <button
+                    key={hp.tokenMint}
+                    type="button"
+                    onClick={() => {
+                      setActivePool(hp);
+                      setScanInput(hp.tokenSymbol);
+                      setScanError(null);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-mono-tabular inline-flex items-center gap-2 border transition-all cursor-pointer ${
+                      isSelected
+                        ? "border-[#FF550E] bg-[#FF4D00]/15 text-white font-bold"
+                        : "border-white/10 bg-[#0B0B0D] text-neutral-300 hover:border-white/25"
+                    }`}
+                  >
+                    {hp.tokenImage && (
+                      <img
+                        src={hp.tokenImage}
+                        alt={hp.tokenSymbol}
+                        className="w-4 h-4 rounded-full object-cover"
+                      />
+                    )}
+                    <span>${hp.tokenSymbol}</span>
+                    <span className="text-[#00E58A] font-bold">
+                      {hp.dailyYieldPct.toFixed(1)}%/d
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {scanError && (
+            <div className="p-4 rounded-xl border border-[#FF4D00]/40 bg-[#FF4D00]/10 text-xs font-mono-tabular text-[#FF6521]">
+              {scanError}
+            </div>
+          )}
+
+          {/* Scanned Coin Live Fee Terminal Card */}
+          {activePool && (
+            <div className="rounded-2xl border border-white/12 bg-gradient-to-br from-[#0D0D10] via-[#09090B] to-[#060607] p-6 sm:p-8 relative overflow-hidden">
+              {/* Ambient glow */}
+              <div className="absolute -right-24 -top-24 w-80 h-80 rounded-full bg-[#FF4D00]/10 blur-3xl pointer-events-none" />
+              <div className="absolute -left-24 -bottom-24 w-72 h-72 rounded-full bg-[#00E58A]/8 blur-3xl pointer-events-none" />
+
+              <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+                {/* Left 7 cols: Coin + Controls + Giant SOL Fee Output */}
+                <div className="lg:col-span-7 space-y-6">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-3.5">
+                      {activePool.tokenImage ? (
+                        <img
+                          src={activePool.tokenImage}
+                          alt={activePool.tokenSymbol}
+                          className="w-12 h-12 rounded-full border border-white/15 bg-black object-cover"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-full border border-white/15 bg-white/5 flex items-center justify-center font-mono-tabular font-bold text-sm">
+                          {activePool.tokenSymbol.slice(0, 3)}
+                        </div>
+                      )}
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-display text-2xl font-bold tracking-tight">
+                            ${activePool.tokenSymbol}
+                          </span>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold bg-white/8 text-neutral-300">
+                            {activePool.binStep} BPS
+                          </span>
+                          {activePool.hasDlmmPool ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold bg-[#00E58A]/12 text-[#00E58A]">
+                              METEORA LIVE
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold bg-[#FF4D00]/15 text-[#FF6521]">
+                              AUTO-DEPLOY READY
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-mono-tabular text-neutral-400 mt-0.5">
+                          {activePool.poolName} · 24h Vol {fmtUsd(activePool.volume24hUsd)}
+                          {activePool.tvlUsd > 0 && ` · TVL ${fmtUsd(activePool.tvlUsd)}`}
+                        </div>
+                      </div>
+                    </div>
+
+                    {activePool.poolAddress && (
+                      <a
+                        href={`https://app.meteora.ag/dlmm/${activePool.poolAddress}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[11px] font-mono-tabular text-neutral-400 hover:text-[#FF550E] inline-flex items-center gap-1"
+                      >
+                        <span>METEORA POOL</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+
+                  {/* SOL Deposit Size + Strategy Toggles */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-neutral-500">
+                        ZAP SIZE (SOL)
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[0.5, 2, 5, 10, 25].map((amt) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => setScanSol(amt)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-mono-tabular font-bold border transition-colors cursor-pointer ${
+                              scanSol === amt
+                                ? "bg-white text-black border-white"
+                                : "bg-black/50 text-neutral-300 border-white/12 hover:border-white/30"
+                            }`}
+                          >
+                            {amt} SOL
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-neutral-500">
+                        STRATEGY HANDLE
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(["BALANCED", "UPONLY", "WICK"] as StrategyId[]).map((sid) => {
+                          const s = STRATEGIES[sid];
+                          const active = selectedStrategy === sid;
+                          return (
+                            <button
+                              key={sid}
+                              type="button"
+                              onClick={() => onSelectStrategy(sid)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-mono-tabular font-bold border transition-colors cursor-pointer ${
+                                active
+                                  ? "bg-[#FF4D00] text-white border-[#FF4D00]"
+                                  : "bg-black/50 text-neutral-300 border-white/12 hover:border-white/30"
+                              }`}
+                            >
+                              {s.handle}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Result Hero Readout */}
+                  {activePool.hasDlmmPool && scanEstimate ? (
+                    <div className="p-5 rounded-xl bg-black/65 border border-white/10 space-y-4">
+                      <div className="flex flex-wrap items-baseline justify-between gap-4">
+                        <div>
+                          <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-neutral-500">
+                            EST. 24H SOL SWAP FEES ({activeMeta.handle.toUpperCase()})
+                          </div>
+                          <div className="font-display text-4xl sm:text-5xl font-bold text-[#00E58A] tracking-tight mt-1">
+                            +{scanEstimate.est24hSol.toFixed(scanEstimate.est24hSol >= 1 ? 2 : 3)}{" "}
+                            SOL
+                            <span className="text-base sm:text-lg font-mono-tabular font-normal text-neutral-400 ml-2.5">
+                              ({fmtUsd(scanEstimate.est24hUsd)}/day)
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-right font-mono-tabular">
+                          <div className="text-[10px] text-neutral-500 uppercase">LIVE 24H APR</div>
+                          <div className="text-xl font-bold text-[#FF6521]">
+                            {Math.round(scanEstimate.estApr).toLocaleString()}%
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/10 text-xs font-mono-tabular">
+                        <div>
+                          <div className="text-[10px] text-neutral-500">POOL 24H FEES</div>
+                          <div className="font-bold text-white mt-0.5">
+                            {fmtUsd(activePool.fees24hUsd)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-neutral-500">7D ESTIMATE</div>
+                          <div className="font-bold text-[#00E58A] mt-0.5">
+                            +{scanEstimate.est7dSol.toFixed(2)} SOL
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-neutral-500">DYNAMIC FEE</div>
+                          <div className="font-bold text-white mt-0.5">
+                            {activePool.dynamicFeePct.toFixed(2)}%
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-5 rounded-xl bg-[#FF4D00]/10 border border-[#FF4D00]/35 space-y-2">
+                      <div className="text-xs font-mono-tabular font-bold uppercase text-[#FF6521]">
+                        NO METEORA DLMM POOL DEPLOYED YET
+                      </div>
+                      <p className="text-sm text-neutral-200 leading-relaxed">
+                        Send <strong>0.50+ SOL</strong> of <strong>${activePool.tokenSymbol}</strong>{" "}
+                        to <span className="font-mono-tabular text-[#FF6521]">{activeMeta.handle}</span>{" "}
+                        inside Pump.fun and ZapLabs will automatically birth a fresh{" "}
+                        <span className="font-mono-tabular">100-bps</span> Meteora DLMM pool and
+                        open your 69-bin LP in one transaction.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Action Buttons */}
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCopy(
+                          activeMeta.handle,
+                          `Copied ${activeMeta.handle} — send $${activePool.tokenSymbol} inside Pump.fun`
+                        )
+                      }
+                      className="px-5 py-3 rounded-lg bg-[#FF4D00] hover:bg-[#ff6521] text-white text-xs font-mono-tabular font-bold uppercase inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy {activeMeta.handle} &amp; Zap ${activePool.tokenSymbol}</span>
+                    </button>
+
+                    {activePool.hasDlmmPool && scanEstimate && (
+                      <button
+                        type="button"
+                        disabled={flexGenerating}
+                        onClick={() => void openScannerFlexCard()}
+                        className="px-4 py-3 rounded-lg bg-white text-black hover:bg-neutral-200 text-xs font-mono-tabular font-bold uppercase inline-flex items-center gap-2 cursor-pointer transition-colors"
+                      >
+                        {flexGenerating ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span>Generate Flex Card</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right 5 cols: Sculptural Strategy Visual Spotlight */}
+                <div className="lg:col-span-5 flex flex-col items-center justify-center text-center space-y-4">
+                  <div className="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center">
+                    <img
+                      src={activeMeta.avatar}
+                      alt={activeMeta.handle}
+                      className="w-full h-full object-contain mix-blend-lighten"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="font-mono-tabular text-xs font-bold text-[#FF6521]">
+                      {activeMeta.handle} · {activeMeta.name.toUpperCase()}
+                    </div>
+                    <div className="text-xs text-neutral-400 max-w-xs">
+                      {activeMeta.splitLabel} · {activeMeta.rangeLabel} · {activeMeta.bins} bins
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
 
-        {/* TRACK LIVE ON-CHAIN LP POSITIONS (ZERO WALLET CONNECT) */}
-        <section id="track" className={`py-10 border-b ${border} scroll-mt-14 space-y-5`}>
+        {/* TRACK LIVE ON-CHAIN LP POSITIONS (ZERO WALLET CONNECT · ZERO POINTS) */}
+        <section id="track" className="py-14 border-b border-white/10 scroll-mt-16 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
-              <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-[#00B86B] font-bold">
-                LIVE ON-CHAIN LP &amp; ZAP POINTS · ZERO WALLET CONNECT
+              <div className="text-[11px] font-mono-tabular uppercase tracking-widest text-[#00E58A] font-bold">
+                LIVE ON-CHAIN PINOCCHIO VAULT INSPECTOR · ZERO WALLET CONNECT
               </div>
-              <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight mt-0.5">
-                Check your positions &amp; Season 01 points
+              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight mt-1">
+                Track your live LP positions &amp; SOL fees
               </h2>
             </div>
 
@@ -319,12 +1001,10 @@ export function SwissMonolith({
                 e.preventDefault();
                 void runWalletLookup(walletInput);
               }}
-              className={`flex items-stretch border ${border} w-full md:w-[440px] ${
-                inkDark ? "bg-[#0E0E0E]" : "bg-white"
-              }`}
+              className="flex items-stretch rounded-xl border border-white/15 bg-[#0B0B0D] focus-within:border-[#00E58A] w-full md:w-[440px] overflow-hidden transition-colors"
             >
-              <div className={`pl-3 flex items-center ${subtle}`}>
-                <Search className="w-3.5 h-3.5" />
+              <div className="pl-3.5 flex items-center text-neutral-500">
+                <Search className="w-4 h-4" />
               </div>
               <input
                 type="text"
@@ -332,12 +1012,12 @@ export function SwissMonolith({
                 onChange={(e) => setWalletInput(e.target.value)}
                 placeholder="Paste your Solana / Pump.fun wallet address..."
                 spellCheck={false}
-                className="flex-1 px-2.5 py-2.5 text-xs font-mono-tabular bg-transparent outline-none min-w-0"
+                className="flex-1 px-3 py-3 text-xs font-mono-tabular bg-transparent outline-none min-w-0 text-white placeholder:text-neutral-500"
               />
               <button
                 type="submit"
                 disabled={lookupLoading}
-                className="px-4 text-[11px] font-mono-tabular font-bold uppercase bg-[#FF4D00] text-white hover:bg-[#ff6521] disabled:opacity-60 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1.5"
+                className="px-5 text-[11px] font-mono-tabular font-bold uppercase bg-[#00E58A] text-black hover:bg-[#19f49d] disabled:opacity-60 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1.5"
               >
                 {lookupLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "CHECK"}
               </button>
@@ -345,22 +1025,19 @@ export function SwissMonolith({
           </div>
 
           {lookupError && (
-            <div className={`p-4 border border-[#FF4D00]/40 bg-[#FF4D00]/8 text-xs font-mono-tabular text-[#FF4D00]`}>
+            <div className="p-4 rounded-xl border border-[#FF4D00]/40 bg-[#FF4D00]/10 text-xs font-mono-tabular text-[#FF6521]">
               {lookupError}
             </div>
           )}
 
           {lookupData && (
             <div className="space-y-4">
-              <div className={`flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tabular ${muted}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-tabular text-neutral-400">
                 <div>
                   WALLET{" "}
-                  <strong className={inkDark ? "text-white" : "text-black"}>
-                    {shortAddr(lookupData.wallet, 6, 6)}
-                  </strong>{" "}
-                  ·{" "}
-                  <span className={lookupData.openCount > 0 ? "text-[#00B86B] font-bold" : ""}>
-                    {lookupData.openCount} ACTIVE ON-CHAIN VAULT{" "}
+                  <strong className="text-white">{shortAddr(lookupData.wallet, 6, 6)}</strong> ·{" "}
+                  <span className={lookupData.openCount > 0 ? "text-[#00E58A] font-bold" : ""}>
+                    {lookupData.openCount} ACTIVE ON-CHAIN{" "}
                     {lookupData.openCount === 1 ? "POSITION" : "POSITIONS"}
                   </span>
                 </div>
@@ -368,201 +1045,128 @@ export function SwissMonolith({
                   type="button"
                   onClick={() => void runWalletLookup(lookupData.wallet)}
                   disabled={lookupLoading}
-                  className={`inline-flex items-center gap-1 hover:text-[#FF4D00] cursor-pointer`}
+                  className="inline-flex items-center gap-1 hover:text-[#00E58A] cursor-pointer"
                 >
-                  <RefreshCw className={`w-3 h-3 ${lookupLoading ? "animate-spin" : ""}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 ${lookupLoading ? "animate-spin" : ""}`} />
                   <span>REFRESH</span>
                 </button>
               </div>
 
-              {/* Season 01 Zap Points Live Readout */}
-              {lookupData.points && (
-                <div className={`grid grid-cols-2 sm:grid-cols-4 border ${border} divide-y sm:divide-y-0 sm:divide-x ${border} font-mono-tabular ${altBg}`}>
-                  <div className="p-4">
-                    <div className={`text-[9px] uppercase ${subtle}`}>SEASON 01 ZAP POINTS</div>
-                    <div className="text-xl font-bold text-[#FF4D00] mt-0.5">
-                      {lookupData.points.totalPoints.toLocaleString(undefined, {
-                        maximumFractionDigits: 2,
-                      })}
-                    </div>
-                  </div>
-                  <div className="p-4">
-                    <div className={`text-[9px] uppercase ${subtle}`}>LEADERBOARD RANK</div>
-                    <div className="text-xl font-bold mt-0.5">
-                      {lookupData.points.rank ? `#${lookupData.points.rank}` : "—"}
-                    </div>
-                  </div>
-                  <div className="p-4">
-                    <div className={`text-[9px] uppercase ${subtle}`}>TIER</div>
-                    <div className="text-sm font-bold mt-1.5">
-                      {lookupData.points.tier.code} // {lookupData.points.tier.name}
-                    </div>
-                  </div>
-                  <div className="p-4">
-                    <div className={`text-[9px] uppercase ${subtle}`}>BREAKDOWN</div>
-                    <div className={`text-[10px] mt-1 leading-relaxed ${muted}`}>
-                      Entry {lookupData.points.entryPoints.toFixed(0)} · Time{" "}
-                      {lookupData.points.timePoints.toFixed(1)} · Fees{" "}
-                      {lookupData.points.feePoints.toFixed(1)}
-                    </div>
-                  </div>
-                </div>
-              )}
-
               {lookupData.positions.length === 0 ? (
-                <div className={`p-5 border ${border} ${altBg} flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs`}>
-                  <div className={muted}>
-                    No open vault LP positions found on-chain for{" "}
-                    <span className="font-mono-tabular font-semibold">
-                      {shortAddr(lookupData.wallet, 6, 6)}
-                    </span>
-                    . Send 0.25+ SOL of any coin to <strong className="text-[#FF4D00]">@zaplp</strong>,{" "}
-                    <strong>@uponlylp</strong>, or <strong>@wicklp</strong> and it shows up here within seconds.
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onCopy("@zaplp", "Copied @zaplp")}
-                    className="px-3 py-1.5 text-[10px] font-mono-tabular font-bold uppercase bg-[#FF4D00] text-white hover:bg-[#ff6521] shrink-0 cursor-pointer inline-flex items-center gap-1"
-                  >
-                    <Copy className="w-2.5 h-2.5" />
-                    COPY @ZAPLP
-                  </button>
+                <div className="p-6 rounded-xl border border-white/10 bg-[#0A0A0C] text-xs font-mono-tabular text-neutral-400">
+                  No open on-chain Pinocchio vault positions found for{" "}
+                  <strong className="text-white">{shortAddr(lookupData.wallet, 6, 6)}</strong>. Send
+                  0.25+ SOL of any coin to{" "}
+                  <span className="text-[#FF550E] font-bold">@zaplp</span>,{" "}
+                  <span className="text-[#FF982A] font-bold">@uponlylp</span>, or{" "}
+                  <span className="text-[#00E58A] font-bold">@wicklp</span> inside Pump.fun to open
+                  one in seconds.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {lookupData.positions.map((pos) => {
-                    const hasBins =
-                      pos.lowerBinId !== null &&
-                      pos.upperBinId !== null &&
-                      pos.activeBinId !== null;
-                    const needlePct = hasBins
-                      ? Math.max(
-                          0,
-                          Math.min(
-                            100,
-                            ((pos.activeBinId! - pos.lowerBinId!) /
-                              Math.max(1, pos.upperBinId! - pos.lowerBinId!)) *
-                              100
-                          )
-                        )
-                      : 50;
+                    const stratMeta = STRATEGIES[pos.strategyId];
+                    const statusColor =
+                      pos.rangeStatus === "IN_RANGE"
+                        ? "bg-[#00E58A]/15 text-[#00E58A]"
+                        : pos.rangeStatus === "ABOVE_RANGE"
+                          ? "bg-[#FF4D00]/15 text-[#FF6521]"
+                          : "bg-white/10 text-neutral-300";
 
                     return (
-                      <div key={pos.positionPubkey} className={`border ${border} ${altBg} p-5 space-y-4`}>
+                      <div
+                        key={pos.vaultPda}
+                        className="p-5 rounded-xl border border-white/12 bg-[#0B0B0D] space-y-4"
+                      >
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center gap-3 min-w-0">
                             {pos.tokenImage ? (
                               <img
                                 src={pos.tokenImage}
                                 alt={pos.tokenSymbol}
-                                className={`w-10 h-10 rounded-full object-cover border ${border} shrink-0`}
+                                className="w-10 h-10 rounded-full border border-white/15 shrink-0 object-cover"
                               />
                             ) : (
-                              <div
-                                className={`w-10 h-10 rounded-full border ${border} flex items-center justify-center font-mono-tabular text-xs font-bold shrink-0`}
-                              >
-                                {pos.tokenSymbol.slice(0, 3)}
-                              </div>
+                              <img
+                                src={stratMeta.avatar}
+                                alt={pos.strategyHandle}
+                                className="w-10 h-10 rounded-full border border-white/15 shrink-0"
+                              />
                             )}
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
                                 <span className="font-display font-bold text-lg truncate">
                                   ${pos.tokenSymbol}
                                 </span>
-                                <span className="px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold bg-[#FF4D00] text-white">
+                                <span className="text-[11px] font-mono-tabular font-bold text-[#FF6521]">
                                   {pos.strategyHandle}
                                 </span>
                               </div>
-                              <div className={`text-[11px] font-mono-tabular ${muted}`}>
-                                {pos.strategyName} · {pos.binStep ? `${pos.binStep} bps binStep` : "69 bins"}
+                              <div className="text-[11px] font-mono-tabular text-neutral-500 truncate">
+                                {pos.poolName}
+                                {pos.binStep ? ` · ${pos.binStep}bps` : ""}
                               </div>
                             </div>
                           </div>
 
                           <span
-                            className={`px-2 py-0.5 text-[10px] font-mono-tabular font-bold shrink-0 ${
-                              pos.rangeStatus === "IN_RANGE"
-                                ? "bg-[#00B86B]/15 text-[#00B86B]"
-                                : pos.rangeStatus === "ABOVE_RANGE"
-                                  ? "bg-[#FF4D00]/15 text-[#FF4D00]"
-                                  : `border ${border} ${muted}`
-                            }`}
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold uppercase shrink-0 ${statusColor}`}
                           >
-                            {pos.rangeStatus === "IN_RANGE"
-                              ? "● IN RANGE"
-                              : pos.rangeStatus === "ABOVE_RANGE"
-                                ? "● ABOVE RANGE"
-                                : pos.rangeStatus === "BELOW_RANGE"
-                                  ? "● BELOW RANGE"
-                                  : "● LIVE"}
+                            {pos.rangeStatus.replace("_", " ")}
                           </span>
                         </div>
 
-                        {/* Live Bin Range Indicator */}
-                        {pos.lowerBinId !== null && pos.upperBinId !== null && (
-                          <div className="space-y-1.5">
-                            <div className={`flex items-center justify-between text-[10px] font-mono-tabular ${muted}`}>
-                              <span>BIN {pos.lowerBinId}</span>
-                              <span>
-                                {pos.activeBinId !== null ? `ACTIVE ${pos.activeBinId}` : "LIVE RANGE"}
-                              </span>
-                              <span>BIN {pos.upperBinId}</span>
-                            </div>
-                            <div className={`relative h-2 w-full border ${border} ${surface}`}>
-                              <div className="absolute inset-0 bg-[#00B86B]/25" />
-                              {hasBins && (
-                                <div
-                                  className="absolute top-[-3px] bottom-[-3px] w-1 bg-[#FF4D00]"
-                                  style={{ left: `calc(${needlePct}% - 2px)` }}
-                                />
-                              )}
+                        <div className="grid grid-cols-3 gap-2 py-3 border-y border-white/10 text-xs font-mono-tabular">
+                          <div>
+                            <div className="text-[10px] text-neutral-500">PENDING SOL</div>
+                            <div className="font-bold text-[#00E58A] mt-0.5">
+                              {pos.pendingFeeSol.toFixed(4)} SOL
                             </div>
                           </div>
-                        )}
-
-                        {/* Stats Row */}
-                        <div className={`grid grid-cols-3 border ${border} divide-x ${border} font-mono-tabular text-[11px] ${surface}`}>
-                          <div className="p-2.5">
-                            <div className={`text-[9px] ${subtle}`}>CLAIMED SOL</div>
-                            <div className="font-bold mt-0.5">{pos.claimedFeeSol.toFixed(4)}</div>
-                          </div>
-                          <div className="p-2.5">
-                            <div className={`text-[9px] ${subtle}`}>PENDING SOL</div>
-                            <div className="font-bold text-[#00B86B] mt-0.5">
-                              {pos.pendingFeeSol.toFixed(4)}
+                          <div>
+                            <div className="text-[10px] text-neutral-500">CLAIMED SOL</div>
+                            <div className="font-bold text-white mt-0.5">
+                              {pos.claimedFeeSol.toFixed(4)} SOL
                             </div>
                           </div>
-                          <div className="p-2.5">
-                            <div className={`text-[9px] ${subtle}`}>POOL APR</div>
-                            <div className="font-bold mt-0.5">
-                              {pos.apr24h !== null ? `${pos.apr24h.toFixed(1)}%` : "LIVE"}
+                          <div>
+                            <div className="text-[10px] text-neutral-500">24H APR</div>
+                            <div className="font-bold text-[#FF6521] mt-0.5">
+                              {pos.apr24h != null ? `${pos.apr24h.toFixed(0)}%` : "LIVE"}
                             </div>
                           </div>
                         </div>
 
-                        {/* Links & Control Hint */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono-tabular pt-1">
-                          <span className={muted}>50% bookmark = claim · Max = exit</span>
-                          <div className="flex items-center gap-3">
-                            <a
-                              href={`https://app.meteora.ag/dlmm/${pos.poolAddress}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-0.5 underline decoration-current/35 hover:text-[#FF4D00]"
-                            >
-                              METEORA
-                              <ArrowUpRight className="w-3 h-3" />
-                            </a>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tabular">
+                          <div className="flex items-center gap-3 text-neutral-400">
                             <a
                               href={`https://solscan.io/account/${pos.vaultPda}`}
                               target="_blank"
                               rel="noreferrer"
-                              className="inline-flex items-center gap-0.5 underline decoration-current/35 hover:text-[#00B86B]"
+                              className="inline-flex items-center gap-0.5 hover:text-white"
                             >
-                              VAULT PDA
+                              <span>Vault</span>
+                              <ArrowUpRight className="w-3 h-3" />
+                            </a>
+                            <a
+                              href={`https://app.meteora.ag/dlmm/${pos.poolAddress}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 hover:text-[#FF550E]"
+                            >
+                              <span>Meteora</span>
                               <ArrowUpRight className="w-3 h-3" />
                             </a>
                           </div>
+
+                          <button
+                            type="button"
+                            onClick={() => void openPositionFlexCard(pos)}
+                            className="px-3 py-1.5 rounded-lg bg-white text-black hover:bg-neutral-200 text-[10px] font-bold uppercase inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Flex Card</span>
+                          </button>
                         </div>
                       </div>
                     );
@@ -573,220 +1177,126 @@ export function SwissMonolith({
           )}
         </section>
 
-        {/* HANDLES + INTERACTIVE 69-BIN PREVIEW (UNIFIED) */}
-        <section id="handles" className={`py-12 border-b ${border} scroll-mt-14 space-y-6`}>
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <div className={`text-[10px] font-mono-tabular uppercase tracking-widest ${muted}`}>
-                CHOOSE A HANDLE
-              </div>
-              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight mt-0.5">
-                3 LP strategies
-              </h2>
+        {/* THE 3 STRATEGY HANDLES + INTERACTIVE BIN SIMULATOR */}
+        <section id="handles" className="py-14 border-b border-white/10 scroll-mt-16 space-y-8">
+          <div>
+            <div className="text-[11px] font-mono-tabular uppercase tracking-widest text-[#FF550E] font-bold">
+              THREE HANDLES · THREE METEORA SHAPES
             </div>
-            <span className={`text-xs font-mono-tabular ${muted}`}>
-              Click any handle to preview how its 69 bins behave
-            </span>
+            <h2 className="font-display text-2xl sm:text-4xl font-bold tracking-tight mt-1">
+              Pick your weapon inside Pump.fun
+            </h2>
           </div>
 
-          <div className={`grid grid-cols-1 lg:grid-cols-12 border ${border}`}>
-            {/* Left 5 cols: All 4 Handles with Brand PFPs */}
-            <div className={`lg:col-span-5 divide-y ${border} lg:border-r ${border}`}>
-              {(["BALANCED", "UPONLY", "WICK"] as StrategyId[]).map((id) => {
-                const s = STRATEGIES[id];
-                const active = selectedStrategy === id;
-                return (
-                  <div
-                    key={id}
-                    onClick={() => {
-                      onSelectStrategy(id);
-                      setPriceShift(0);
-                    }}
-                    className={`p-4 sm:p-5 cursor-pointer transition-colors ${
-                      active
-                        ? inkDark
-                          ? "bg-white/[0.06]"
-                          : "bg-black/[0.05]"
-                        : inkDark
-                          ? "hover:bg-white/[0.02]"
-                          : "hover:bg-black/[0.02]"
-                    }`}
-                  >
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {(["BALANCED", "UPONLY", "WICK"] as StrategyId[]).map((id) => {
+              const s = STRATEGIES[id];
+              const isSelected = selectedStrategy === id;
+              return (
+                <div
+                  key={id}
+                  onClick={() => {
+                    onSelectStrategy(id);
+                    setPriceShift(0);
+                  }}
+                  className={`p-6 rounded-2xl border cursor-pointer transition-all flex flex-col justify-between gap-5 ${
+                    isSelected
+                      ? "bg-[#101013] border-[#FF550E] shadow-[0_0_36px_rgba(255,77,0,0.14)]"
+                      : "bg-[#0A0A0C] border-white/10 hover:border-white/25"
+                  }`}
+                >
+                  <div className="space-y-4">
                     <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex items-center gap-3">
                         <img
                           src={s.avatar}
                           alt={s.handle}
-                          className={`w-10 h-10 rounded-full border shrink-0 ${
-                            active ? "border-[#FF4D00]" : border
-                          }`}
+                          className="w-12 h-12 rounded-full border border-white/15 bg-black"
                         />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-display font-bold text-lg leading-none">
-                              {s.handle}
-                            </span>
-                            <span className="text-[10px] font-mono-tabular font-bold text-[#FF4D00]">
-                              {(s.pointsMultiplier * 2).toFixed(1)}X PTS
-                            </span>
+                        <div>
+                          <div className="font-mono-tabular font-bold text-base text-[#FF6521]">
+                            {s.handle}
                           </div>
-                          <div className={`text-[11px] font-mono-tabular mt-1 ${muted}`}>
-                            {s.name} · {s.rangeLabel} · {s.shortTag}
-                          </div>
+                          <div className="font-display font-bold text-sm text-white">{s.name}</div>
                         </div>
                       </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectStrategy(id);
-                            onCopy(s.handle, `Copied ${s.handle}`);
-                          }}
-                          className={`px-2.5 py-1.5 text-[10px] font-mono-tabular font-bold uppercase border cursor-pointer transition-colors inline-flex items-center gap-1 ${
-                            active
-                              ? "bg-[#FF4D00] text-white border-[#FF4D00]"
-                              : `${border} hover:bg-[#FF4D00] hover:text-white hover:border-[#FF4D00]`
-                          }`}
-                        >
-                          <Copy className="w-2.5 h-2.5" />
-                          COPY
-                        </button>
-                        <a
-                          href={`https://solscan.io/account/${s.address}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          title={`Verify ${s.handle} on Solscan (${s.address})`}
-                          className={`p-1.5 border ${border} ${muted} hover:text-[#00B86B]`}
-                        >
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                        </a>
-                      </div>
+                      <span className="text-[10px] font-mono-tabular font-bold px-2 py-1 rounded bg-white/8 text-neutral-300">
+                        {s.shortTag}
+                      </span>
                     </div>
 
-                    <p className={`text-xs mt-2.5 pl-[52px] leading-relaxed ${muted}`}>
-                      {s.whenToPick}
+                    <p className="text-xs sm:text-sm text-neutral-400 leading-relaxed">
+                      {s.plainEnglish}
                     </p>
                   </div>
-                );
-              })}
-            </div>
 
-            {/* Right 7 cols: Clean 69-Bin Visual + 1-Line Live Explanation */}
-            <div className="lg:col-span-7 p-5 sm:p-7 flex flex-col justify-between gap-5">
-              <MeteoraBinChart
-                strategy={selectedStrategy}
-                theme={inkDark ? "swiss-dark" : "swiss-light"}
-                binStepBps={100}
-                priceShiftPct={priceShift}
-                onPriceShiftChange={setPriceShift}
-                height={220}
-                showControls
-              />
-
-              <div className={`p-3.5 border ${border} ${altBg} text-xs leading-relaxed flex items-start justify-between gap-3`}>
-                <div>
-                  <span className="font-mono-tabular font-bold text-[#FF4D00] mr-2">
-                    {activeMeta.handle}
-                  </span>
-                  <span className={muted}>{getSimpleNote(selectedStrategy, priceShift)}</span>
+                  <div className="space-y-3 pt-4 border-t border-white/10">
+                    <div className="flex items-center justify-between text-[11px] font-mono-tabular text-neutral-400">
+                      <span>{s.splitLabel}</span>
+                      <span className="text-white font-bold">{s.rangeLabel}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCopy(s.handle, `Copied ${s.handle}`);
+                      }}
+                      className={`w-full py-2.5 rounded-lg text-[11px] font-mono-tabular font-bold uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        isSelected
+                          ? "bg-[#FF4D00] text-white hover:bg-[#ff6521]"
+                          : "bg-white/8 text-white hover:bg-white/15"
+                      }`}
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copy {s.handle}</span>
+                    </button>
+                  </div>
                 </div>
-                <span className={`text-[10px] font-mono-tabular shrink-0 ${subtle}`}>
-                  {shortAddr(activeMeta.address, 4, 4)}
+              );
+            })}
+          </div>
+
+          {/* Interactive 69-Bin Meteora DLMM Curve Preview */}
+          <div className="p-6 rounded-2xl border border-white/10 bg-[#09090B] space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div className="text-[11px] font-mono-tabular uppercase tracking-widest text-[#FF550E] font-bold">
+                  LIVE BIN SIMULATOR · {activeMeta.handle} ({activeMeta.bins} BINS)
+                </div>
+                <div className="text-xs sm:text-sm text-neutral-300 mt-1">
+                  {getSimpleNote(selectedStrategy, priceShift)}
+                </div>
+              </div>
+              <div className="flex items-center gap-3 font-mono-tabular text-xs">
+                <span className="text-neutral-500">PRICE SHIFT</span>
+                <input
+                  type="range"
+                  min={-60}
+                  max={160}
+                  step={5}
+                  value={priceShift}
+                  onChange={(e) => setPriceShift(Number(e.target.value))}
+                  className="w-36 accent-[#FF4D00] cursor-pointer"
+                />
+                <span className="w-12 text-right font-bold text-[#00E58A]">
+                  {priceShift > 0 ? `+${priceShift}%` : `${priceShift}%`}
                 </span>
               </div>
             </div>
+
+            <MeteoraBinChart
+              strategy={selectedStrategy}
+              priceShiftPct={priceShift}
+              theme="swiss-dark"
+            />
           </div>
         </section>
 
-        {/* ZAP POINTS — SEASON 01 (SIMPLE & SCANNABLE) */}
-        <section id="points" className={`py-12 border-b ${border} scroll-mt-14 space-y-6`}>
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-[#FF4D00] font-bold">
-                SEASON 01 // GENESIS 2.0X BOOST
-              </div>
-              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight mt-0.5">
-                Zap Points — auto-tracked to your wallet
-              </h2>
-            </div>
-            <span className={`text-xs ${muted}`}>
-              Zero sign-up. Every zap credits the Pump.fun wallet you send from.
-            </span>
-          </div>
+        {/* COMPACT FAQ + VERIFIED MAINNET PROOF */}
+        <section id="faq" className="py-14 border-b border-white/10 scroll-mt-16 space-y-6">
+          <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">Quick FAQ</h2>
 
-          {/* 4 Simple Earning Rules */}
-          <div className={`grid grid-cols-2 lg:grid-cols-4 border ${border} divide-y lg:divide-y-0 sm:divide-x ${border}`}>
-            {[
-              {
-                rate: "100 pts / SOL",
-                label: "Zap Entry",
-                note: "× Strategy (1x–1.5x) × 2x S01",
-              },
-              {
-                rate: "15 pts / SOL / hr",
-                label: "Time-In-Range",
-                note: "5-min anti-wash threshold",
-              },
-              {
-                rate: "1,000 pts / SOL",
-                label: "SOL Fees Harvested",
-                note: "Rewards high-volume pools",
-              },
-              {
-                rate: "+1,000 pts",
-                label: "Pool Pioneer",
-                note: "Birth a new DLMM pool (+500 Auto-TP)",
-              },
-            ].map((r) => (
-              <div key={r.label} className="p-5 space-y-1">
-                <div className="font-mono-tabular font-bold text-base text-[#FF4D00]">{r.rate}</div>
-                <div className="font-display font-bold text-sm">{r.label}</div>
-                <div className={`text-[11px] ${muted}`}>{r.note}</div>
-              </div>
-            ))}
-          </div>
-
-          {/* Single-Slider 24h Preview Bar */}
-          <div className={`border ${border} ${altBg} p-5 flex flex-col md:flex-row md:items-center justify-between gap-5`}>
-            <div className="space-y-2 md:w-64 shrink-0">
-              <div className="flex items-center justify-between text-xs font-mono-tabular">
-                <span className={muted}>EXAMPLE 24H ZAP</span>
-                <span className="font-bold text-[#FF4D00]">{sampleSol.toFixed(2)} SOL</span>
-              </div>
-              <input
-                type="range"
-                min={0.25}
-                max={25.0}
-                step={0.25}
-                value={sampleSol}
-                onChange={(e) => setSampleSol(Number(e.target.value))}
-                className="w-full accent-[#FF4D00] cursor-pointer"
-              />
-            </div>
-
-            <div className="grid grid-cols-3 gap-3 flex-1 font-mono-tabular">
-              {(["BALANCED", "UPONLY", "WICK"] as StrategyId[]).map((id) => (
-                <div key={id} className={`p-3 border ${border} ${surface}`}>
-                  <div className={`text-[10px] ${muted}`}>
-                    {STRATEGIES[id].handle} ({(STRATEGIES[id].pointsMultiplier * 2).toFixed(1)}x)
-                  </div>
-                  <div className="text-base sm:text-lg font-bold mt-0.5">
-                    {est24hPoints(id).toLocaleString()} <span className="text-[10px] font-normal">pts</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* COMPACT FAQ + VERIFIED PROOF BAR */}
-        <section id="faq" className={`py-12 border-b ${border} scroll-mt-14 space-y-6`}>
-          <h2 className="font-display text-2xl font-bold tracking-tight">Quick FAQ</h2>
-
-          <div className={`border ${border} divide-y ${border}`}>
+          <div className="rounded-2xl border border-white/10 bg-[#0A0A0C] divide-y divide-white/10 overflow-hidden">
             {COMPACT_FAQS.map((item, idx) => {
               const open = openFaq === idx;
               return (
@@ -794,19 +1304,17 @@ export function SwissMonolith({
                   <button
                     type="button"
                     onClick={() => setOpenFaq(open ? -1 : idx)}
-                    className={`w-full px-5 py-4 text-left flex items-center justify-between gap-4 cursor-pointer transition-colors ${
-                      inkDark ? "hover:bg-white/[0.03]" : "hover:bg-black/[0.03]"
-                    }`}
+                    className="w-full px-6 py-4 text-left flex items-center justify-between gap-4 cursor-pointer hover:bg-white/[0.03] transition-colors"
                   >
                     <span className="font-display font-bold text-sm sm:text-base">{item.q}</span>
                     <ChevronDown
                       className={`w-4 h-4 shrink-0 transition-transform ${
-                        open ? "rotate-180 text-[#FF4D00]" : muted
+                        open ? "rotate-180 text-[#FF550E]" : "text-neutral-500"
                       }`}
                     />
                   </button>
                   {open && (
-                    <div className={`px-5 pb-4 text-xs sm:text-sm leading-relaxed ${muted}`}>
+                    <div className="px-6 pb-5 text-xs sm:text-sm leading-relaxed text-neutral-400">
                       {item.a}
                     </div>
                   )}
@@ -815,36 +1323,35 @@ export function SwissMonolith({
             })}
           </div>
 
-          {/* Subtle Mainnet Proof & On-Chain Vault Program Links */}
-          <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] font-mono-tabular pt-2 ${muted}`}>
-            <span className="text-[#00B86B] font-bold">ON-CHAIN PROGRAM:</span>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] font-mono-tabular pt-2 text-neutral-400">
+            <span className="text-[#00E58A] font-bold">ON-CHAIN PROGRAM:</span>
             <a
               href={`https://solscan.io/account/${PROTOCOL_GUARDRAILS.vaultProgramId}`}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 font-semibold underline decoration-current/35 hover:text-[#FF4D00]"
+              className="inline-flex items-center gap-1 font-semibold text-neutral-200 underline decoration-white/25 hover:text-[#FF550E]"
             >
               <span>{shortAddr(PROTOCOL_GUARDRAILS.vaultProgramId, 6, 6)}</span>
               <ArrowUpRight className="w-3 h-3" />
             </a>
-            <span className="text-[#00B86B] font-bold">OPEN SOURCE:</span>
+            <span className="text-[#00E58A] font-bold">OPEN SOURCE:</span>
             <a
               href="https://github.com/legend-2134/zaplabs"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 font-semibold underline decoration-current/35 hover:text-[#FF4D00]"
+              className="inline-flex items-center gap-1 font-semibold text-neutral-200 underline decoration-white/25 hover:text-[#FF550E]"
             >
               <span>github.com/legend-2134/zaplabs</span>
               <ArrowUpRight className="w-3 h-3" />
             </a>
-            <span className="text-[#00B86B] font-bold">MAINNET RUNS:</span>
+            <span className="text-[#00E58A] font-bold">MAINNET RUNS:</span>
             {VERIFIED_MAINNET_PROOFS.slice(0, 3).map((p) => (
               <a
                 key={p.id}
                 href={`https://solscan.io/tx/${p.txSignature}`}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 underline decoration-current/35 hover:text-[#FF4D00]"
+                className="inline-flex items-center gap-1 underline decoration-white/25 hover:text-[#FF550E]"
               >
                 <span>
                   {p.token} {p.event.toLowerCase()}
@@ -855,21 +1362,21 @@ export function SwissMonolith({
           </div>
         </section>
 
-        {/* Minimal Footer */}
-        <footer className={`py-6 font-mono-tabular text-[11px] flex flex-wrap items-center justify-between gap-2 ${muted}`}>
+        {/* FOOTER */}
+        <footer className="py-8 font-mono-tabular text-[11px] flex flex-wrap items-center justify-between gap-3 text-neutral-500">
           <div>
-            <span className="text-[#FF4D00] font-bold mr-2">{PROTOCOL_GUARDRAILS.version}</span>
+            <span className="text-[#FF550E] font-bold mr-2">ZAPLABS v2</span>
             MIN {PROTOCOL_GUARDRAILS.minExistingSol} SOL ({PROTOCOL_GUARDRAILS.minNewPoolSol} NEW
-            POOL) · NO MAX CAP · {PROTOCOL_GUARDRAILS.entryFeePct}{" "}
-            ENTRY / {PROTOCOL_GUARDRAILS.exitFeePct} EXIT
+            POOL) · NO MAX CAP · {PROTOCOL_GUARDRAILS.entryFeePct} ENTRY /{" "}
+            {PROTOCOL_GUARDRAILS.exitFeePct} EXIT
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span>PINOCCHIO VAULT</span>
             <a
               href={`https://solscan.io/account/${PROTOCOL_GUARDRAILS.vaultProgramId}`}
               target="_blank"
               rel="noreferrer"
-              className="underline decoration-current/35 hover:text-[#FF4D00]"
+              className="text-neutral-300 underline decoration-white/25 hover:text-[#FF550E]"
             >
               {shortAddr(PROTOCOL_GUARDRAILS.vaultProgramId, 5, 5)}
             </a>
@@ -878,7 +1385,7 @@ export function SwissMonolith({
               href="https://github.com/legend-2134/zaplabs"
               target="_blank"
               rel="noreferrer"
-              className="underline decoration-current/35 hover:text-[#FF4D00]"
+              className="text-neutral-300 underline decoration-white/25 hover:text-[#FF550E]"
             >
               GITHUB
             </a>
