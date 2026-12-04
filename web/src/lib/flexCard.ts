@@ -50,7 +50,7 @@ export async function renderFlexCardDataUrl(spec: FlexCardSpec): Promise<string>
   const strat = STRATEGIES[spec.strategyId];
   const [sculptureImg, zIconImg] = await Promise.all([
     loadImg(strat.avatar),
-    loadImg("/brand/x-icon-monolith.png"),
+    loadImg("/brand/x-icon-prism.png"),
   ]);
 
   // 1. Deep Obsidian Studio Ground

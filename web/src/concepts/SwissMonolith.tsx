@@ -501,7 +501,7 @@ export function SwissMonolith({
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <a href="#top" className="flex items-center gap-2.5 shrink-0">
             <img
-              src="/brand/x-icon-monolith.png"
+              src="/brand/x-icon-prism.png"
               alt="ZapLabs"
               className="w-8 h-8 rounded-lg border border-white/15 bg-black"
             />
