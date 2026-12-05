@@ -76,6 +76,8 @@ function getSimpleNote(strategy: StrategyId, shiftPct: number): string {
 interface ScannedPool {
   hasDlmmPool: boolean;
   canAutoDeploy: boolean;
+  isPump?: boolean;
+  heatingUp?: boolean;
   tokenMint: string;
   tokenSymbol: string;
   tokenName: string;
@@ -89,11 +91,16 @@ interface ScannedPool {
   baseFeePct: number;
   dynamicFeePct: number;
   tvlUsd: number;
+  volume1hUsd?: number;
   volume24hUsd: number;
+  fees1hUsd?: number;
   fees24hUsd: number;
   dailyYieldPct: number;
   apr24hPct: number;
 }
+
+type LeaderboardFilter = "ALL" | "PUMP" | "HOT1H" | "WIDE";
+type LeaderboardSort = "yield" | "fees1h" | "fees24h" | "vol24h" | "tvl";
 
 interface LiveVaultPosition {
   vaultPda: string;
@@ -167,12 +174,17 @@ export function SwissMonolith({
   // Live Mainnet Vault Pulse Feed
   const [feedTxs, setFeedTxs] = useState<FeedTx[]>([]);
 
-  // Live Meteora Coin Fee Scanner
+  // Live Meteora Coin Fee Scanner & Top-20 Fee-Printers Leaderboard
   const [scanInput, setScanInput] = useState<string>("");
   const [scanSol, setScanSol] = useState<number>(5);
   const [scanLoading, setScanLoading] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [hotPools, setHotPools] = useState<ScannedPool[]>([]);
+  const [leaderboard, setLeaderboard] = useState<ScannedPool[]>([]);
+  const [lbFilter, setLbFilter] = useState<LeaderboardFilter>("ALL");
+  const [lbSort, setLbSort] = useState<LeaderboardSort>("yield");
+  const [lbLoading, setLbLoading] = useState<boolean>(false);
+  const [lbUpdatedAt, setLbUpdatedAt] = useState<string | null>(null);
   const [activePool, setActivePool] = useState<ScannedPool | null>(null);
   const [solPriceUsd, setSolPriceUsd] = useState<number>(150);
 
@@ -191,26 +203,38 @@ export function SwissMonolith({
 
   const activeMeta = STRATEGIES[selectedStrategy];
 
-  // Fetch initial Hot Meteora DLMM pools + Live Mainnet Vault Feed on mount
-  useEffect(() => {
-    void (async () => {
-      try {
-        const res = await fetch("/api/scan");
-        if (res.ok) {
-          const d = (await res.json()) as {
-            solPriceUsd?: number;
-            hotPools?: ScannedPool[];
-          };
-          if (d.solPriceUsd) setSolPriceUsd(d.solPriceUsd);
-          if (d.hotPools && d.hotPools.length > 0) {
-            setHotPools(d.hotPools);
-            setActivePool((prev) => prev ?? d.hotPools![0]);
-          }
+  const loadLeaderboard = async (silent = false) => {
+    if (!silent) setLbLoading(true);
+    try {
+      const res = await fetch("/api/scan");
+      if (res.ok) {
+        const d = (await res.json()) as {
+          solPriceUsd?: number;
+          hotPools?: ScannedPool[];
+          leaderboard?: ScannedPool[];
+          fetchedAt?: string;
+        };
+        if (d.solPriceUsd) setSolPriceUsd(d.solPriceUsd);
+        if (d.leaderboard && d.leaderboard.length > 0) {
+          setLeaderboard(d.leaderboard);
         }
-      } catch {
-        // non-fatal
+        if (d.hotPools && d.hotPools.length > 0) {
+          setHotPools(d.hotPools);
+          setActivePool((prev) => prev ?? d.hotPools![0]);
+        }
+        if (d.fetchedAt) setLbUpdatedAt(d.fetchedAt);
       }
-    })();
+    } catch {
+      // non-fatal
+    } finally {
+      if (!silent) setLbLoading(false);
+    }
+  };
+
+  // Fetch initial Top-20 Fee Printers + Live Mainnet Vault Feed on mount + 30s auto-refresh
+  useEffect(() => {
+    void loadLeaderboard(false);
+    const interval = setInterval(() => void loadLeaderboard(true), 30000);
 
     void (async () => {
       try {
@@ -223,7 +247,33 @@ export function SwissMonolith({
         // non-fatal
       }
     })();
+
+    return () => clearInterval(interval);
   }, []);
+
+  const filteredLeaderboard = useMemo(() => {
+    let rows = [...leaderboard];
+    if (lbFilter === "PUMP") rows = rows.filter((r) => r.isPump || r.tokenMint.endsWith("pump"));
+    else if (lbFilter === "HOT1H") rows = rows.filter((r) => r.heatingUp || (r.fees1hUsd ?? 0) >= 30);
+    else if (lbFilter === "WIDE") rows = rows.filter((r) => r.binStep >= 80);
+
+    rows.sort((a, b) => {
+      switch (lbSort) {
+        case "fees1h":
+          return (b.fees1hUsd ?? 0) - (a.fees1hUsd ?? 0);
+        case "fees24h":
+          return b.fees24hUsd - a.fees24hUsd;
+        case "vol24h":
+          return b.volume24hUsd - a.volume24hUsd;
+        case "tvl":
+          return b.tvlUsd - a.tvlUsd;
+        case "yield":
+        default:
+          return b.dailyYieldPct - a.dailyYieldPct || b.fees24hUsd - a.fees24hUsd;
+      }
+    });
+    return rows.slice(0, 20);
+  }, [leaderboard, lbFilter, lbSort]);
 
   const runCoinScan = async (rawQuery: string) => {
     const q = rawQuery.trim();
@@ -299,42 +349,57 @@ export function SwissMonolith({
     };
   }, [activePool, scanSol, selectedStrategy, solPriceUsd]);
 
-  const openScannerFlexCard = async () => {
-    if (!activePool || !scanEstimate) return;
+  const openPoolFlexCard = async (
+    pool: ScannedPool,
+    solAmt = scanSol,
+    stratId: StrategyId = selectedStrategy
+  ) => {
+    if (!pool.hasDlmmPool) return;
     setFlexGenerating(true);
     try {
+      const factor = STRATEGY_YIELD_FACTOR[stratId];
+      const effectiveDailyPct = Math.min(95, pool.dailyYieldPct * factor);
+      const est24hSol = solAmt * (effectiveDailyPct / 100);
+      const est7dSol = est24hSol * 7;
+      const estApr = effectiveDailyPct * 365;
       const spec: FlexCardSpec = {
         mode: "SIMULATOR",
-        tokenSymbol: activePool.tokenSymbol,
-        tokenName: activePool.tokenName,
-        strategyId: selectedStrategy,
-        headlineValue: `+${scanEstimate.est24hSol.toFixed(scanEstimate.est24hSol >= 1 ? 2 : 3)} SOL`,
+        tokenSymbol: pool.tokenSymbol,
+        tokenName: pool.tokenName,
+        tokenImage: pool.tokenImage,
+        strategyId: stratId,
+        headlineValue: `+${est24hSol.toFixed(est24hSol >= 1 ? 2 : 3)} SOL`,
         headlineLabel: "EST. 24H METEORA SOL SWAP FEES",
-        subHighlight: `${scanSol} SOL ZAP  ·  ${scanEstimate.effectiveDailyPct.toFixed(2)}% / DAY  ·  ${Math.round(scanEstimate.estApr).toLocaleString()}% APR`,
+        subHighlight: `${solAmt} SOL ZAP  ·  ${effectiveDailyPct.toFixed(2)}% / DAY  ·  ${Math.round(estApr).toLocaleString()}% APR`,
         stats: [
           {
             label: "24H POOL FEES",
-            value: fmtUsd(activePool.fees24hUsd),
+            value: fmtUsd(pool.fees24hUsd),
             accent: "green",
           },
           {
             label: "7D PROJECTION",
-            value: `+${scanEstimate.est7dSol.toFixed(2)} SOL`,
+            value: `+${est7dSol.toFixed(2)} SOL`,
             accent: "orange",
           },
           {
             label: "METEORA BIN STEP",
-            value: `${activePool.binStep} BPS`,
+            value: `${pool.binStep} BPS`,
             accent: "white",
           },
         ],
-        footerLeft: `METEORA DLMM · ${activePool.poolName || activePool.tokenSymbol + "-SOL"}`,
+        footerLeft: `METEORA DLMM · ${pool.poolName || pool.tokenSymbol + "-SOL"}`,
       };
       const dataUrl = await renderFlexCardDataUrl(spec);
       setFlexModal({ dataUrl, spec });
     } finally {
       setFlexGenerating(false);
     }
+  };
+
+  const openScannerFlexCard = async () => {
+    if (!activePool || !scanEstimate) return;
+    await openPoolFlexCard(activePool, scanSol, selectedStrategy);
   };
 
   const openPositionFlexCard = async (pos: LiveVaultPosition) => {
@@ -345,6 +410,7 @@ export function SwissMonolith({
         mode: "LIVE_POSITION",
         tokenSymbol: pos.tokenSymbol,
         tokenName: pos.tokenName,
+        tokenImage: pos.tokenImage,
         strategyId: pos.strategyId,
         headlineValue: `+${totalSol.toFixed(4)} SOL`,
         headlineLabel: "LIVE ON-CHAIN SOL FEES FARMED",
@@ -511,8 +577,11 @@ export function SwissMonolith({
           </a>
 
           <nav className="hidden md:flex items-center gap-7 text-[11px] font-mono-tabular uppercase tracking-wider text-neutral-400">
-            <a href="#scanner" className="text-[#00E58A] font-bold hover:opacity-80">
-              Fee Scanner
+            <a href="#printers" className="text-[#00E58A] font-bold hover:opacity-80">
+              Fee Printers
+            </a>
+            <a href="#scanner" className="hover:text-white transition-colors">
+              Scan CA
             </a>
             <a href="#track" className="hover:text-white transition-colors">
               Track LP
@@ -664,6 +733,278 @@ export function SwissMonolith({
       </section>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6">
+        {/* TOP-20 PUMP.FUN & SOLANA METEORA FEE-PRINTERS LEADERBOARD */}
+        <section id="printers" className="py-14 border-b border-white/10 scroll-mt-16 space-y-6">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-2 text-[11px] font-mono-tabular uppercase tracking-widest text-[#00E58A] font-bold">
+                <span className="w-2 h-2 rounded-full bg-[#00E58A] animate-pulse" />
+                <span>LIVE METEORA DLMM FEE-PRINTERS LEADERBOARD</span>
+              </div>
+              <h2 className="font-display text-2xl sm:text-4xl font-bold tracking-tight">
+                Top Pump.fun &amp; meme pools printing SOL right now.
+              </h2>
+              <p className="text-xs sm:text-sm text-neutral-400 max-w-2xl">
+                Real-time Solana memecoin Meteora DLMM pools ranked by daily SOL fee yield (stocks &amp;
+                stables stripped). Tap any row to scan, generate a Flex Card, or copy{" "}
+                <span className="font-mono-tabular text-[#FF6521]">{activeMeta.handle}</span> to zap
+                straight inside Pump.fun.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2.5 text-[11px] font-mono-tabular text-neutral-400 shrink-0">
+              {lbUpdatedAt && (
+                <span className="hidden sm:inline text-neutral-500">
+                  AUTO-SYNC 30S
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void loadLeaderboard(false)}
+                disabled={lbLoading}
+                className="px-3 py-2 rounded-lg border border-white/12 bg-[#0B0B0D] hover:border-[#00E58A] text-neutral-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${lbLoading ? "animate-spin text-[#00E58A]" : ""}`} />
+                <span>REFRESH</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Filter & Sort Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "ALL", label: "ALL MEMES" },
+                  { id: "PUMP", label: "PUMP.FUN ONLY" },
+                  { id: "HOT1H", label: "HEATING UP (1H)" },
+                  { id: "WIDE", label: "WIDE >= 80 BPS" },
+                ] as Array<{ id: LeaderboardFilter; label: string }>
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setLbFilter(f.id)}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer ${
+                    lbFilter === f.id
+                      ? "bg-[#FF4D00] border-[#FF4D00] text-white"
+                      : "bg-[#0B0B0D] border-white/10 text-neutral-400 hover:border-white/25 hover:text-white"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono-tabular">
+              <span className="text-neutral-500 mr-1">SORT:</span>
+              {(
+                [
+                  { id: "yield", label: "24H YIELD" },
+                  { id: "fees1h", label: "1H FEES" },
+                  { id: "fees24h", label: "24H FEES" },
+                  { id: "vol24h", label: "24H VOL" },
+                  { id: "tvl", label: "TVL" },
+                ] as Array<{ id: LeaderboardSort; label: string }>
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setLbSort(s.id)}
+                  className={`px-2.5 py-1.5 rounded-md border transition-colors cursor-pointer ${
+                    lbSort === s.id
+                      ? "bg-white text-black border-white font-bold"
+                      : "bg-[#0B0B0D] text-neutral-400 border-white/10 hover:border-white/25"
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Obsidian Live Leaderboard Table */}
+          <div className="rounded-2xl border border-white/12 bg-[#09090B] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-white/10 bg-[#0D0D10] text-[10px] font-mono-tabular uppercase tracking-wider text-neutral-500">
+                    <th className="py-3.5 pl-4 pr-2 w-10">#</th>
+                    <th className="py-3.5 px-3">TOKEN / POOL</th>
+                    <th className="py-3.5 px-3 text-right">24H YIELD</th>
+                    <th className="py-3.5 px-3 text-right">1H FEES</th>
+                    <th className="py-3.5 px-3 text-right">24H FEES</th>
+                    <th className="py-3.5 px-3 text-right hidden sm:table-cell">24H VOL</th>
+                    <th className="py-3.5 px-3 text-right hidden md:table-cell">TVL</th>
+                    <th className="py-3.5 pl-3 pr-4 text-right">ACTIONS</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.06] text-xs font-mono-tabular">
+                  {filteredLeaderboard.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-neutral-500">
+                        {lbLoading
+                          ? "Scanning live Meteora DLMM pools..."
+                          : "No pools matched this filter right now. Switch filter or paste any CA below."}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredLeaderboard.map((row, idx) => {
+                      const est10Sol = 10 * (row.dailyYieldPct / 100);
+                      const isSelected = activePool?.tokenMint === row.tokenMint;
+                      return (
+                        <tr
+                          key={row.tokenMint}
+                          onClick={() => {
+                            setActivePool(row);
+                            setScanInput(row.tokenSymbol);
+                            setScanError(null);
+                          }}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected ? "bg-[#FF4D00]/[0.08]" : "hover:bg-white/[0.03]"
+                          }`}
+                        >
+                          <td className="py-3.5 pl-4 pr-2 text-neutral-500 font-bold">
+                            {String(idx + 1).padStart(2, "0")}
+                          </td>
+
+                          <td className="py-3.5 px-3">
+                            <div className="flex items-center gap-2.5 min-w-[165px]">
+                              {row.tokenImage ? (
+                                <img
+                                  src={row.tokenImage}
+                                  alt={row.tokenSymbol}
+                                  className="w-8 h-8 rounded-full border border-white/15 bg-black object-cover shrink-0"
+                                />
+                              ) : (
+                                <div className="w-8 h-8 rounded-full border border-white/15 bg-white/5 flex items-center justify-center text-[10px] font-bold shrink-0">
+                                  {row.tokenSymbol.slice(0, 3)}
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-display font-bold text-sm text-white truncate max-w-[110px]">
+                                    ${row.tokenSymbol}
+                                  </span>
+                                  {(row.isPump || row.tokenMint.endsWith("pump")) && (
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#00E58A]/12 text-[#00E58A]">
+                                      PUMP
+                                    </span>
+                                  )}
+                                  {row.heatingUp && (
+                                    <span
+                                      className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#FF4D00]/20 text-[#FF6521] inline-flex items-center gap-0.5"
+                                      title="1h fee rate surging above 24h average"
+                                    >
+                                      <Flame className="w-2.5 h-2.5" />
+                                      HOT
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-neutral-500 flex items-center gap-1.5 mt-0.5">
+                                  <span>{row.binStep}bps</span>
+                                  {row.priceChange24h != null && (
+                                    <span
+                                      className={
+                                        row.priceChange24h >= 0
+                                          ? "text-[#00E58A]/80"
+                                          : "text-red-400/80"
+                                      }
+                                    >
+                                      {row.priceChange24h >= 0 ? "+" : ""}
+                                      {row.priceChange24h.toFixed(0)}%
+                                    </span>
+                                  )}
+                                  {row.poolAddress && (
+                                    <a
+                                      href={`https://app.meteora.ag/dlmm/${row.poolAddress}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="hover:text-[#FF550E] inline-flex items-center"
+                                      title="Open pool on Meteora"
+                                    >
+                                      <ArrowUpRight className="w-2.5 h-2.5" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-3 text-right">
+                            <div className="text-sm font-bold text-[#00E58A]">
+                              {row.dailyYieldPct.toFixed(2)}%/d
+                            </div>
+                            <div className="text-[10px] text-neutral-500">
+                              +{est10Sol.toFixed(2)} SOL / 10 SOL
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-3 text-right">
+                            <span
+                              className={
+                                row.heatingUp
+                                  ? "text-[#FF6521] font-bold"
+                                  : "text-neutral-300"
+                              }
+                            >
+                              {fmtUsd(row.fees1hUsd ?? 0)}
+                            </span>
+                          </td>
+
+                          <td className="py-3.5 px-3 text-right font-bold text-white">
+                            {fmtUsd(row.fees24hUsd)}
+                          </td>
+
+                          <td className="py-3.5 px-3 text-right text-neutral-300 hidden sm:table-cell">
+                            {fmtUsd(row.volume24hUsd)}
+                          </td>
+
+                          <td className="py-3.5 px-3 text-right text-neutral-400 hidden md:table-cell">
+                            {fmtUsd(row.tvlUsd)}
+                          </td>
+
+                          <td className="py-3.5 pl-3 pr-4 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void openPoolFlexCard(row, 10, selectedStrategy);
+                                }}
+                                className="px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white text-white hover:text-black text-[10px] font-bold uppercase inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                title="Generate 1200×675 Flex Card"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                                <span>FLEX</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onCopy(
+                                    activeMeta.handle,
+                                    `Copied ${activeMeta.handle} — send $${row.tokenSymbol} in Pump.fun`
+                                  );
+                                }}
+                                className="px-2.5 py-1.5 rounded-md bg-[#FF4D00] hover:bg-[#ff6521] text-white text-[10px] font-bold uppercase cursor-pointer transition-colors"
+                                title={`Copy ${activeMeta.handle} to zap $${row.tokenSymbol}`}
+                              >
+                                ZAP
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         {/* LIVE MEMECOIN METEORA FEE SCANNER + FLEX CARD GENERATOR */}
         <section id="scanner" className="py-14 border-b border-white/10 scroll-mt-16 space-y-6">
           <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
@@ -1365,7 +1706,7 @@ export function SwissMonolith({
         {/* FOOTER */}
         <footer className="py-8 font-mono-tabular text-[11px] flex flex-wrap items-center justify-between gap-3 text-neutral-500">
           <div>
-            <span className="text-[#FF550E] font-bold mr-2">ZAPLABS v2</span>
+            <span className="text-[#FF550E] font-bold mr-2">ZAPLABS</span>
             MIN {PROTOCOL_GUARDRAILS.minExistingSol} SOL ({PROTOCOL_GUARDRAILS.minNewPoolSol} NEW
             POOL) · NO MAX CAP · {PROTOCOL_GUARDRAILS.entryFeePct} ENTRY /{" "}
             {PROTOCOL_GUARDRAILS.exitFeePct} EXIT

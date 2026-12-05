@@ -12,11 +12,39 @@ const EXCLUDED_MINTS = new Set([
   "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", // WBTC
   "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs", // WETH
   "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4", // JLP
+  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",  // USDS
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD
 ]);
+
+const STOCK_KEYWORDS = [
+  "stock",
+  "corp",
+  "inc.",
+  "etf",
+  "securities",
+  "xstock",
+  "common stock",
+  "class a",
+  "class b",
+  "shares",
+  "wrapped",
+  "treasury",
+  "s&p 500",
+  "nasdaq",
+];
+
+function isStockOrMajor(symbol: string, name: string, mint: string): boolean {
+  if (mint.endsWith("pump")) return false;
+  const low = `${symbol} ${name}`.toLowerCase();
+  if (symbol.includes(".") && (symbol.endsWith("x") || symbol.endsWith("X"))) return true;
+  return STOCK_KEYWORDS.some((k) => low.includes(k));
+}
 
 export interface ScannedPool {
   hasDlmmPool: boolean;
   canAutoDeploy: boolean;
+  isPump: boolean;
+  heatingUp: boolean;
   tokenMint: string;
   tokenSymbol: string;
   tokenName: string;
@@ -30,13 +58,15 @@ export interface ScannedPool {
   baseFeePct: number;
   dynamicFeePct: number;
   tvlUsd: number;
+  volume1hUsd: number;
   volume24hUsd: number;
+  fees1hUsd: number;
   fees24hUsd: number;
-  dailyYieldPct: number; // Real 24h fees / TVL (%)
+  dailyYieldPct: number;
   apr24hPct: number;
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown, maxAge = 15) {
+function sendJson(res: ServerResponse, status: number, payload: unknown, maxAge = 20) {
   res.statusCode = status;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader(
@@ -91,18 +121,24 @@ function parseDatapiPool(p: any): ScannedPool | null {
   if (EXCLUDED_MINTS.has(tok.address)) return null;
 
   const tvl = Number(p.tvl ?? 0);
+  const vol1h = Number(p.volume?.["1h"] ?? 0);
   const vol24 = Number(p.volume?.["24h"] ?? 0);
+  const fees1h = Number(p.fees?.["1h"] ?? 0);
   const fees24 = Number(p.fees?.["24h"] ?? 0);
   const binStep = Number(p.pool_config?.bin_step ?? 100);
   const baseFee = Number(p.pool_config?.base_fee_pct ?? 1.0);
   const dynFee = Number(p.dynamic_fee_pct ?? baseFee);
-  // Real 24h fee yield capped gently for sanity against dust-TVL outliers
-  const dailyYieldPct = tvl > 500 ? Math.min(85, (fees24 / tvl) * 100) : 0;
+  const dailyYieldPct = tvl > 500 ? Math.min(95, (fees24 / tvl) * 100) : 0;
   const apr24hPct = dailyYieldPct * 365;
+  const isPump = String(tok.address).endsWith("pump");
+  // Heating up when current 1h fee run-rate is > 1.3x the 24h hourly average and >= $15/hr
+  const heatingUp = fees1h >= 15 && fees1h * 24 > fees24 * 1.3;
 
   return {
     hasDlmmPool: true,
     canAutoDeploy: false,
+    isPump,
+    heatingUp,
     tokenMint: tok.address,
     tokenSymbol: String(tok.symbol || p.name?.split("-")?.[0] || "TOKEN").replace(/^\$/, ""),
     tokenName: String(tok.name || tok.symbol || "Solana Token"),
@@ -116,11 +152,53 @@ function parseDatapiPool(p: any): ScannedPool | null {
     baseFeePct: baseFee,
     dynamicFeePct: dynFee,
     tvlUsd: tvl,
+    volume1hUsd: vol1h,
     volume24hUsd: vol24,
+    fees1hUsd: fees1h,
     fees24hUsd: fees24,
     dailyYieldPct,
     apr24hPct,
   };
+}
+
+async function enrichBatchFromDexScreener(pools: ScannedPool[]): Promise<void> {
+  const mints = Array.from(new Set(pools.map((p) => p.tokenMint))).slice(0, 28);
+  if (mints.length === 0) return;
+  try {
+    const dr = await fetch(
+      `https://api.dexscreener.com/latest/dex/tokens/${mints.join(",")}`,
+      { headers: { Accept: "application/json" } }
+    );
+    if (!dr.ok) return;
+    const dd = (await dr.json()) as { pairs?: any[] };
+    const metaByMint = new Map<
+      string,
+      { img: string | null; chg24: number | null; mcap: number | null; price: number | null }
+    >();
+    for (const pair of dd.pairs ?? []) {
+      if (pair?.chainId !== "solana") continue;
+      const baseMint = pair?.baseToken?.address;
+      if (!baseMint) continue;
+      const prev = metaByMint.get(baseMint);
+      const img = pair?.info?.imageUrl ?? prev?.img ?? null;
+      const chg24 = typeof pair?.priceChange?.h24 === "number" ? pair.priceChange.h24 : prev?.chg24 ?? null;
+      const mcap = pair?.marketCap ? Number(pair.marketCap) : pair?.fdv ? Number(pair.fdv) : prev?.mcap ?? null;
+      const price = pair?.priceUsd ? Number(pair.priceUsd) : prev?.price ?? null;
+      if (!prev || (!prev.img && img)) {
+        metaByMint.set(baseMint, { img, chg24, mcap, price });
+      }
+    }
+    for (const p of pools) {
+      const m = metaByMint.get(p.tokenMint);
+      if (!m) continue;
+      if (!p.tokenImage && m.img) p.tokenImage = m.img;
+      if (p.priceChange24h == null && m.chg24 != null) p.priceChange24h = m.chg24;
+      if (!p.marketCapUsd && m.mcap) p.marketCapUsd = m.mcap;
+      if (!p.priceUsd && m.price) p.priceUsd = m.price;
+    }
+  } catch {
+    // non-fatal
+  }
 }
 
 async function fetchDexMeta(mintOrQuery: string, isMint: boolean) {
@@ -159,30 +237,65 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const rawQuery = (url.searchParams.get("query") || "").trim();
     const solPriceUsd = await fetchSolPriceUsd();
 
-    // Mode 1: Hot live Meteora DLMM SOL fee printers (no query)
+    // Mode 1: Live Top-25 Pump.fun & Solana Memecoin Meteora DLMM Fee Printers Leaderboard
     if (!rawQuery) {
-      const r = await fetch(
-        "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=60&sort_by=volume_24h:desc",
-        { headers: { Accept: "application/json", "User-Agent": "ZapLabs/2.0" } }
-      );
-      const data = r.ok ? ((await r.json()) as { data?: any[] }) : { data: [] };
+      const [vol24Res, vol1hRes, pumpRes] = await Promise.all([
+        fetch(
+          "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=100&sort_by=volume_24h:desc",
+          { headers: { Accept: "application/json", "User-Agent": "ZapLabs/2.0" } }
+        )
+          .then((r) => (r.ok ? r.json() : { data: [] }))
+          .catch(() => ({ data: [] })),
+        fetch(
+          "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=80&sort_by=volume_1h:desc",
+          { headers: { Accept: "application/json", "User-Agent": "ZapLabs/2.0" } }
+        )
+          .then((r) => (r.ok ? r.json() : { data: [] }))
+          .catch(() => ({ data: [] })),
+        fetch(
+          "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=80&query=pump&sort_by=volume_24h:desc",
+          { headers: { Accept: "application/json", "User-Agent": "ZapLabs/2.0" } }
+        )
+          .then((r) => (r.ok ? r.json() : { data: [] }))
+          .catch(() => ({ data: [] })),
+      ]);
+
+      const combined = [
+        ...((pumpRes as { data?: any[] }).data ?? []),
+        ...((vol1hRes as { data?: any[] }).data ?? []),
+        ...((vol24Res as { data?: any[] }).data ?? []),
+      ];
+
       const byMint = new Map<string, ScannedPool>();
-      for (const item of data.data ?? []) {
+      for (const item of combined) {
         const parsed = parseDatapiPool(item);
         if (!parsed) continue;
-        if (parsed.tvlUsd < 4000 || parsed.fees24hUsd < 10) continue;
+        if (isStockOrMajor(parsed.tokenSymbol, parsed.tokenName, parsed.tokenMint)) continue;
+        if (parsed.tvlUsd < 3500 || parsed.fees24hUsd < 25 || parsed.volume24hUsd < 10000) continue;
         const prev = byMint.get(parsed.tokenMint);
         if (!prev || parsed.fees24hUsd > prev.fees24hUsd) {
           byMint.set(parsed.tokenMint, parsed);
         }
       }
-      const hotPools = Array.from(byMint.values())
-        .sort((a, b) => b.dailyYieldPct - a.dailyYieldPct)
+
+      const leaderboard = Array.from(byMint.values())
+        .sort((a, b) => b.dailyYieldPct - a.dailyYieldPct || b.fees24hUsd - a.fees24hUsd)
+        .slice(0, 24);
+
+      await enrichBatchFromDexScreener(leaderboard);
+
+      // Hot quick-pick pills prioritize Pump.fun coins first, then top daily yield
+      const hotPools = [...leaderboard]
+        .sort((a, b) => {
+          if (a.isPump !== b.isPump) return a.isPump ? -1 : 1;
+          return b.dailyYieldPct - a.dailyYieldPct;
+        })
         .slice(0, 6);
 
       return sendJson(res, 200, {
         solPriceUsd,
         hotPools,
+        leaderboard,
         fetchedAt: new Date().toISOString(),
       });
     }
@@ -207,7 +320,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       candidates.push(parsed);
     }
 
-    // If searched by symbol and Meteora returned nothing directly, retry with DexScreener's resolved mint
     if (candidates.length === 0 && !isLikelyMint && dexMeta?.tokenMint) {
       try {
         const r2 = await fetch(
@@ -229,7 +341,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     if (candidates.length > 0) {
-      // Match our live engine preference: prefer binStep >= 80 unless narrower pool has > 5x volume/TVL
       const wide = candidates.filter((c) => c.binStep >= 80);
       const bestOverall = [...candidates].sort((a, b) => b.fees24hUsd - a.fees24hUsd || b.tvlUsd - a.tvlUsd)[0];
       const bestWide = [...wide].sort((a, b) => b.fees24hUsd - a.fees24hUsd || b.tvlUsd - a.tvlUsd)[0];
@@ -252,15 +363,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       });
     }
 
-    // No Meteora DLMM pool yet — return clean auto-deploy preview using DexScreener stats!
     if (dexMeta) {
       const estVol = dexMeta.volume24hUsd || 0;
-      const estPoolFees24h = estVol * 0.008; // conservative 0.8% effective volume capture on new 100-bps DLMM pool
+      const estPoolFees24h = estVol * 0.008;
       return sendJson(res, 200, {
         solPriceUsd,
         pool: {
           hasDlmmPool: false,
           canAutoDeploy: true,
+          isPump: dexMeta.tokenMint.endsWith("pump"),
+          heatingUp: false,
           tokenMint: dexMeta.tokenMint,
           tokenSymbol: dexMeta.tokenSymbol,
           tokenName: dexMeta.tokenName,
@@ -274,7 +386,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           baseFeePct: 1.0,
           dynamicFeePct: 1.0,
           tvlUsd: 0,
+          volume1hUsd: 0,
           volume24hUsd: estVol,
+          fees1hUsd: 0,
           fees24hUsd: estPoolFees24h,
           dailyYieldPct: 0,
           apr24hPct: 0,

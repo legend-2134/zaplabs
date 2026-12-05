@@ -4,6 +4,7 @@ export interface FlexCardSpec {
   mode: "SIMULATOR" | "LIVE_POSITION";
   tokenSymbol: string;
   tokenName?: string;
+  tokenImage?: string | null;
   strategyId: StrategyId;
   headlineValue: string; // e.g. "+1.84 SOL"
   headlineLabel: string; // e.g. "EST. 24H SOL SWAP FEES" or "LIVE SOL FEES FARMED"
@@ -48,9 +49,14 @@ export async function renderFlexCardDataUrl(spec: FlexCardSpec): Promise<string>
   const ctx = canvas.getContext("2d")!;
 
   const strat = STRATEGIES[spec.strategyId];
-  const [sculptureImg, zIconImg] = await Promise.all([
+  const proxiedTokenImg =
+    spec.tokenImage && spec.tokenImage.startsWith("https://")
+      ? `/api/img?url=${encodeURIComponent(spec.tokenImage)}`
+      : null;
+  const [sculptureImg, zIconImg, tokenIconImg] = await Promise.all([
     loadImg(strat.avatar),
     loadImg("/brand/x-icon-prism.png"),
+    proxiedTokenImg ? loadImg(proxiedTokenImg) : Promise.resolve(null),
   ]);
 
   // 1. Deep Obsidian Studio Ground
@@ -126,7 +132,7 @@ export async function renderFlexCardDataUrl(spec: FlexCardSpec): Promise<string>
   ctx.fillStyle = isLive ? "#00E58A" : "#FF6521";
   ctx.fillText(pillText, 266, 73);
 
-  // 4. Token & Strategy Header
+  // 4. Token & Strategy Header (with circular coin icon if available!)
   ctx.fillStyle = "rgba(245, 244, 240, 0.56)";
   ctx.font = "600 15px 'JetBrains Mono', monospace";
   ctx.fillText(
@@ -135,9 +141,29 @@ export async function renderFlexCardDataUrl(spec: FlexCardSpec): Promise<string>
     144
   );
 
+  let symX = 56;
+  if (tokenIconImg) {
+    const r = 28;
+    const cx = 56 + r;
+    const cy = 186;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(tokenIconImg, cx - r, cy - r, r * 2, r * 2);
+    ctx.restore();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    symX = 56 + r * 2 + 16;
+  }
+
   ctx.fillStyle = "#F7F6F2";
   ctx.font = "700 54px 'Space Grotesk', system-ui, sans-serif";
-  ctx.fillText(`$${spec.tokenSymbol.toUpperCase()}`, 56, 206);
+  ctx.fillText(`$${spec.tokenSymbol.toUpperCase()}`, symX, 206);
 
   // 5. Giant Emerald SOL Fee Hero Number
   ctx.fillStyle = "rgba(245, 244, 240, 0.50)";
