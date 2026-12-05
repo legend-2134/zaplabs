@@ -971,6 +971,18 @@ export function SwissMonolith({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  onCopy(row.tokenMint, `Copied $${row.tokenSymbol} CA`);
+                                }}
+                                className="px-2 py-1.5 rounded-md border border-white/12 bg-black/50 hover:border-[#00E58A] text-neutral-300 hover:text-white text-[10px] font-bold uppercase inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                title={`Copy $${row.tokenSymbol} CA (${row.tokenMint})`}
+                              >
+                                <Copy className="w-2.5 h-2.5" />
+                                <span>CA</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
                                   void openPoolFlexCard(row, 10, selectedStrategy);
                                 }}
                                 className="px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white text-white hover:text-black text-[10px] font-bold uppercase inline-flex items-center gap-1 cursor-pointer transition-colors"
@@ -1144,17 +1156,30 @@ export function SwissMonolith({
                       </div>
                     </div>
 
-                    {activePool.poolAddress && (
-                      <a
-                        href={`https://app.meteora.ag/dlmm/${activePool.poolAddress}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[11px] font-mono-tabular text-neutral-400 hover:text-[#FF550E] inline-flex items-center gap-1"
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onCopy(activePool.tokenMint, `Copied $${activePool.tokenSymbol} CA`)
+                        }
+                        className="px-2.5 py-1.5 rounded-md border border-white/12 bg-black/50 hover:border-[#00E58A] text-[11px] font-mono-tabular text-neutral-300 hover:text-white inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        title={activePool.tokenMint}
                       >
-                        <span>METEORA POOL</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                      </a>
-                    )}
+                        <Copy className="w-3 h-3 text-[#00E58A]" />
+                        <span>{shortAddr(activePool.tokenMint, 4, 4)}</span>
+                      </button>
+                      {activePool.poolAddress && (
+                        <a
+                          href={`https://app.meteora.ag/dlmm/${activePool.poolAddress}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11px] font-mono-tabular text-neutral-400 hover:text-[#FF550E] inline-flex items-center gap-1"
+                        >
+                          <span>METEORA</span>
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
                   </div>
 
                   {/* SOL Deposit Size + Strategy Toggles */}
